@@ -65,18 +65,25 @@ async function loadModel(onProgress, targetModelId) {
   }
 }
 
-async function summarize(messages, onChunk) {
+const DEFAULT_MAX_TOKENS = 420;
+
+// options.maxTokens: an optional lower limit for one call (Phase 2.5a: web answers use 250).
+async function summarize(messages, onChunk, options = {}) {
   if (!engine || !loaded) {
     throw new Error('The local model is not loaded yet.');
   }
 
+  const requested = Number(options?.maxTokens);
+  const maxTokens = Number.isInteger(requested) && requested > 0 && requested <= DEFAULT_MAX_TOKENS
+    ? requested
+    : DEFAULT_MAX_TOKENS;
   await engine.resetChat();
   const chunks = await engine.chat.completions.create({
     messages,
     stream: true,
     temperature: 0.1,
     top_p: 0.9,
-    max_tokens: 420
+    max_tokens: maxTokens
   });
 
   for await (const chunk of chunks) {

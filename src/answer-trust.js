@@ -14,7 +14,12 @@
   const provided = sources => new Set((sources || []).flatMap((s,i) => evidence(s) ? [i+1] : []));
   const citations = text => [...String(text).matchAll(/\[(\d+)\]/g)].map(m=>Number(m[1]));
   const clean = text => String(text || '').replace(/\[\d+\]/g,'').replace(/\s+([.!?,])/g,'$1').replace(/\s+/g,' ').trim();
-  function computeTrustLabel({answer, sources = [], outcome}) {
+  // maxTrust (Phase 2.5 narrow guard): 'partly-supported' caps a Supported label at Partly.
+  function computeTrustLabel({answer, sources = [], outcome, maxTrust}) {
+    const label = rawTrustLabel({answer, sources, outcome});
+    return label === 'supported' && maxTrust === 'partly-supported' ? 'partly-supported' : label;
+  }
+  function rawTrustLabel({answer, sources = [], outcome}) {
     const p = provided(sources);
     const text = clean(answer);
     if (!p.size || outcome === 'insufficient-evidence' || (!['source-excerpts', 'snippet-excerpts', 'ai-generated', 'checked-ai-answer'].includes(outcome) && /insufficient/i.test(text)) ||
@@ -161,9 +166,9 @@
     if (!value || !Number.isFinite(date.getTime())) return '';
     return `Web sources retrieved ${date.getDate()} ${months[date.getMonth()]} ${date.getFullYear()} at ${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}.`;
   }
-  function decideTrust({answer, sources=[], outcome, removedUnsupported=0, path, fixed=false, attachments=false, crisisConversation=false, retrievedAt='', question=''}) {
+  function decideTrust({answer, sources=[], outcome, maxTrust, removedUnsupported=0, path, fixed=false, attachments=false, crisisConversation=false, retrievedAt='', question=''}) {
     if (fixed || attachments || !['ai','local','web'].includes(path) || (path==='ai' && crisisConversation)) return null;
-    const label = path==='ai' ? 'no-sources' : computeTrustLabel({answer,sources,outcome});
+    const label = path==='ai' ? 'no-sources' : computeTrustLabel({answer,sources,outcome,maxTrust});
     const removed = ['ai-generated','checked-ai-answer'].includes(outcome) ? removedUnsupported : 0;
     const local = sources.filter(s=>s.origin==='local');
     return {label, removed, disagreements:['not-found','excerpts'].includes(label)||path==='ai'?[]:findDisagreements({answer,sources,question,outcome}),

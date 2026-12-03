@@ -3,6 +3,7 @@ let knowledgeBooks = [];
 let knowledgeSettings = { enabled: false, endpoint: knowledgeBackend.DEFAULT_ENDPOINT };
 const sensitiveGuard = require('./sensitive-guard');
 const { lockNavigation } = require('./navigation-guard');
+const { mediaHttpStatusError, preflightFailureResult } = require('./media-preflight-result');
 let privacySettings = { sensitiveTopics: 'strict' };
 const path = require('node:path');
 const fs = require('node:fs');
@@ -111,7 +112,8 @@ const {
   receiptCategoryForAppRequest,
   createUrlReceiptTracker,
   urlKey,
-  originFromUrl
+  originFromUrl,
+  createReceiptedFetchTracker
 } = require('./privacy-attribution');
 
 const guardedDownloadUrls = new Map();
@@ -231,6 +233,7 @@ const searchActivityEvents = [];
 const activeSearchRequests = new Map();
 const activePrivacyReceiptsByWebContentsId = new Map();
 let unattributedPrivacyRequestSkips = 0;
+const receiptedFetches = createReceiptedFetchTracker();
 const askHandoffs = new Map();
 const downloads = new Map();
 const activeDownloadItems = new Map();
@@ -481,7 +484,8 @@ function setupInternalProtocol() {
     ['ask', 'ask.html'],
     ['downloads', 'downloads.html'],
     ['settings', 'settings.html'],
-    ['bookmarks', 'bookmarks.html']
+    ['bookmarks', 'bookmarks.html'],
+    ['offline', 'offline-notice.html']
   ]);
 
   protocol.handle('sovereign', request => {
@@ -1064,6 +1068,7 @@ function privacyReceiptIdForSender(sender) {
 function makeReceiptFetch(receiptId, category, whatWasSent, fetchImpl = (url, options) => net.fetch(url, options)) {
   return (url, options = {}) => {
     networkMode.assertOnline(category);
+    receiptedFetches.mark(url);
     return privacyReceipts.fetchWithReceipt(fetchImpl, receiptId, url, options, {
       category,
       whatWasSent
@@ -1160,6 +1165,8 @@ function recordPrivacyWebRequest(details) {
   const context = contextForPrivacyRequest(details);
   const target = classifyPrivacyRequest(details, context);
   if (target.action === 'debug-skip') {
+    // Already receipted by makeReceiptFetch (2.5d): the same request, not an unattributed one.
+    if (receiptedFetches.consume(details.url)) return;
     unattributedPrivacyRequestSkips += 1;
     return;
   }
@@ -2353,7 +2360,7 @@ async function preflightMediaUrl(url, mediaType = 'images', _targetSession, rece
   }
   const { response, finalUrl } = fetched;
   cancelPreflightBody(response);
-  if (!response.ok) throw new Error(`The server returned HTTP ${response.status} before download.`);
+  if (!response.ok) throw mediaHttpStatusError(response.status);
   const contentType = response.headers.get('content-type') || '';
   const disposition = response.headers.get('content-disposition') || '';
   const length = response.headers.get('content-length') || '';
@@ -3021,11 +3028,26 @@ function attachTabEvents(tab) {
   });
 
   wc.on('did-navigate', (_event, url) => {
+    wc.sovereignOfflineSwitchReload = false;
+    // A notice page carries its own blocked address (?u=), so Back/Forward between notices shows
+    // the right address. Only main creates these URLs; web pages can't navigate to sovereign:.
+    const noticeFor = isOfflineNoticeUrl(url) ? offlineNoticeAddress(url) : '';
+    if (noticeFor) tab.offlineNoticeFor = noticeFor;
+    if (isOfflineNoticeUrl(url) && tab.offlineNoticeFor) {
+      removeBlockedEntryBeforeNotice(wc, tab.offlineNoticeFor);
+      // The in-tab Offline notice keeps the blocked address in the address bar.
+      tab.url = tab.offlineNoticeFor;
+      tab.title = 'Offline';
+      sendTabState(tab);
+      return;
+    }
+    tab.offlineNoticeFor = '';
     tab.url = url;
     sendTabState(tab);
   });
 
   wc.on('did-navigate-in-page', (_event, url) => {
+    if (isOfflineNoticeUrl(url)) return;
     tab.url = url;
     sendTabState(tab);
   });
@@ -3040,10 +3062,28 @@ function attachTabEvents(tab) {
       if (offlineMessage) tab.title = 'Offline';
       sendTabError(tab, offlineMessage || errorDescription || 'The page could not be loaded.');
       sendTabState(tab);
+      const reloadedBySwitch = wc.sovereignOfflineSwitchReload === true;
+      wc.sovereignOfflineSwitchReload = false;
+      if (offlineMessage && tab.kind === 'web' && !reloadedBySwitch) {
+        // Phase 2.5c: show a local notice in the tab (sovereign: scheme, no network, no preload).
+        tab.offlineNoticeFor = validatedURL || tab.url;
+        wc.loadURL(offlineNoticeUrl(tab.offlineNoticeFor, offlineMessage)).catch(() => {});
+      }
     }
   });
 
   wc.on('will-navigate', (event, url) => {
+    if (/^sovereign:/i.test(String(url || ''))) {
+      // Web tabs never navigate to Sovereign pages. The only exception is the notice's own
+      // Go Online link, accepted only from the notice page while Offline.
+      event.preventDefault();
+      if (url === OFFLINE_GO_ONLINE_URL && isOfflineNoticeUrl(wc.getURL()) && tab.offlineNoticeFor) {
+        // Offline: ask first (toolbar bar). Already Online: just load the page it was blocked from.
+        if (networkMode.isOffline()) requestOnlineConfirmation(tab);
+        else wc.loadURL(tab.offlineNoticeFor).catch(() => {});
+      }
+      return;
+    }
     const checked = normalizeAddress(url);
     if (!checked.ok) {
       event.preventDefault();
@@ -4291,6 +4331,61 @@ function networkDecision(url) {
   });
 }
 
+// Phase 2.5c: in-tab Offline notice.
+const OFFLINE_NOTICE_URL = 'sovereign://offline/';
+const OFFLINE_GO_ONLINE_URL = 'sovereign://offline/go-online';
+
+function isOfflineNoticeUrl(url) {
+  return String(url || '').startsWith(OFFLINE_NOTICE_URL) && !String(url || '').startsWith(OFFLINE_GO_ONLINE_URL);
+}
+
+// The blocked load leaves its own (error) history entry just before the notice. Remove it, so
+// Back goes to the previous page instead of re-trying the blocked address (a Back trap).
+function removeBlockedEntryBeforeNotice(wc, blockedUrl) {
+  try {
+    const history = wc.navigationHistory;
+    const index = history.getActiveIndex();
+    if (index < 1) return;
+    const previous = history.getEntryAtIndex(index - 1);
+    if (previous && previous.url === blockedUrl) history.removeEntryAtIndex(index - 1);
+  } catch {}
+}
+
+function offlineNoticeAddress(noticeUrl) {
+  try { return new URL(noticeUrl).searchParams.get('u') || ''; } catch { return ''; }
+}
+
+function offlineNoticeUrl(blockedUrl, message) {
+  return `${OFFLINE_NOTICE_URL}?u=${encodeURIComponent(String(blockedUrl || '').slice(0, 2000))}&m=${encodeURIComponent(String(message || ''))}`;
+}
+
+// Go Online from the notice uses the toolbar's confirmation bar; nothing switches until Continue.
+// Only the tab that asked loads its page after the switch; hiding the bar (Cancel) forgets it.
+let pendingOnlineNoticeTab = null;
+
+function requestOnlineConfirmation(tab) {
+  const owner = getTabOwner(tab);
+  const ui = owner?.uiView?.webContents;
+  if (!ui || ui.isDestroyed()) return;
+  pendingOnlineNoticeTab = tab;
+  let host = '';
+  try { host = new URL(tab.offlineNoticeFor).host; } catch {}
+  const message = host
+    ? `Switch to Online? This tab will load ${host} from the internet.`
+    : 'Switch to Online? This tab will load the page from the internet.';
+  ui.send('network:confirm-online', { message });
+}
+
+// After a confirmed switch to Online, the tab that asked loads the page it was blocked from.
+function loadPendingOnlineNoticeTab() {
+  const tab = pendingOnlineNoticeTab;
+  pendingOnlineNoticeTab = null;
+  const wc = tab?.view?.webContents;
+  if (tab?.kind === 'web' && tab.offlineNoticeFor && wc && !wc.isDestroyed() && isOfflineNoticeUrl(wc.getURL())) {
+    wc.loadURL(tab.offlineNoticeFor).catch(() => {});
+  }
+}
+
 function offlineLoadMessage(url) {
   const { reason } = networkDecision(url);
   if (reason === 'local-not-allowed') {
@@ -4447,8 +4542,14 @@ function webTabsForOfflineReload() {
   return tabs;
 }
 
+// Tabs reloaded because the app switched to Offline are marked on their webContents. A blocked
+// reload keeps today's blank view; the in-tab notice is only for navigations the user starts
+// while Offline (Phase 2.5c). Self-contained on purpose (tests/network-exits.test.js runs it).
 function reloadWebTabsForOffline() {
-  for (const contents of webTabsForOfflineReload()) contents.reload();
+  for (const contents of webTabsForOfflineReload()) {
+    contents.sovereignOfflineSwitchReload = true;
+    contents.reload();
+  }
 }
 
 function pauseDownloadsForOffline() {
@@ -4514,6 +4615,7 @@ async function setNetworkMode(next, { choice = true, requireConfirm = false, con
         if (downloads.has(id)) updateDownload(id, { offlinePaused: false, status: 'paused' });
       }
       offlinePausedDownloads.clear();
+      loadPendingOnlineNoticeTab();
     }
     updateModelSetupState({});
   }
@@ -4526,6 +4628,8 @@ onTrusted('network:confirm-visible', {}, (event, visible) => {
   const state = findWindowStateBySender(event.sender);
   if (!state || state.uiView.webContents !== event.sender) return;
   state.networkConfirmVisible = visible === true;
+  // The bar closed (Cancel, or after Continue): forget any pending Go Online request.
+  if (visible !== true) pendingOnlineNoticeTab = null;
   layoutViews(state);
 });
 
@@ -5789,13 +5893,21 @@ handleTrusted('media:preflight', {}, async (event, request) => {
   requireAllowedMedia(event.sender, input.url);
   const mediaType = input.type === 'videos' ? 'videos' : 'images';
   const receiptId = privacyReceiptIdForSender(event.sender);
-  const checked = await preflightMediaUrlForRequest(input.url, mediaType, event.sender.session, receiptId
-    ? {
-        receiptId,
-        category: 'image',
-        whatWasSent: 'media validation request – no query, prompt, or AI output sent'
-      }
-    : null);
+  let checked;
+  try {
+    checked = await preflightMediaUrlForRequest(input.url, mediaType, event.sender.session, receiptId
+      ? {
+          receiptId,
+          category: 'image',
+          whatWasSent: 'media validation request – no query, prompt, or AI output sent'
+        }
+      : null);
+  } catch (error) {
+    // An HTTP status (e.g. 403) is an expected answer: return it instead of an IPC error.
+    const failure = preflightFailureResult(error);
+    if (failure) return failure;
+    throw error;
+  }
   if (checked.url) allowedMediaUrls.set(urlKey(checked.url, String(event.sender.id)), { expires: Date.now() + 5 * 60 * 1000, senderId: event.sender.id });
   return checked;
 });
