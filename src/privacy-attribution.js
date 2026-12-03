@@ -135,7 +135,42 @@ function createUrlReceiptTracker({ maxEntries = 500 } = {}) {
   };
 }
 
+// Phase 2.5d: requests the app makes itself with net.fetch (SearXNG searches) are receipted
+// directly by fetchWithReceipt. The web-request observer then sees the same request with no tab
+// or initiator. A short-lived mark lets it recognise that duplicate instead of counting it as
+// "unattributed". Unmarked requests are still counted. Diagnostics only.
+function createReceiptedFetchTracker({ ttlMs = 60000 } = {}) {
+  const marks = new Map();
+  const keyOf = url => { try { return new URL(String(url)).href; } catch { return ''; } };
+  function prune(now) {
+    for (const [key, list] of marks) {
+      const fresh = list.filter(expiry => expiry > now);
+      if (fresh.length) marks.set(key, fresh); else marks.delete(key);
+    }
+  }
+  return {
+    mark(url, now = Date.now()) {
+      const key = keyOf(url);
+      if (!key) return;
+      prune(now);
+      marks.set(key, [...(marks.get(key) || []), now + ttlMs]);
+    },
+    consume(url, now = Date.now()) {
+      const key = keyOf(url);
+      if (!key) return false;
+      prune(now);
+      const list = marks.get(key);
+      if (!list || !list.length) return false;
+      list.shift();
+      if (list.length) marks.set(key, list); else marks.delete(key);
+      return true;
+    },
+    size() { return [...marks.values()].reduce((sum, list) => sum + list.length, 0); }
+  };
+}
+
 module.exports = {
+  createReceiptedFetchTracker,
   createUrlReceiptTracker,
   urlKey,
   receiptCategoryForAppRequest,

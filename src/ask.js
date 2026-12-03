@@ -2211,6 +2211,9 @@ function applyMainLock() {
   webCrisisNote.hidden = false;
 }
 
+// Phase 2.5a: web answers are asked for 2–4 sentences; a lower cap stops long, uncited answers.
+const WEB_ANSWER_MAX_TOKENS = 250;
+
 async function streamWebAnswer(question, assistantId, options = {}) {
   if (!webAllowedNow(options.useWeb)) { await streamLocalAnswer(question, assistantId); return; }
   const searchUtils = getSearchUtils();
@@ -2261,7 +2264,7 @@ async function streamWebAnswer(question, assistantId, options = {}) {
   await getEngineApi().summarize(messagesForModel, chunk => {
     output += chunk;
     updateAssistant(assistantId, { content: safeStreamingReply(output), sources: evidenceResults });
-  });
+  }, { maxTokens: WEB_ANSWER_MAX_TOKENS });
 
   const finalResult = typeof searchUtils.finalizeSearchAnswerWithMeta === 'function'
     ? searchUtils.finalizeSearchAnswerWithMeta(output, evidenceResults, question)
@@ -2303,6 +2306,8 @@ async function validatedMediaResults(results, type) {
           url: originalUrl,
           type
         });
+        // An HTTP status from the server comes back as a result (2.5d); handle it as before.
+        if (preflight?.ok === false) throw new Error(preflight.error || 'The media file could not be checked.');
         next.downloadable = Boolean(preflight.downloadable);
         next.downloadUrl = preflight.url || originalUrl;
         next.downloadKind = 'original';
@@ -2322,6 +2327,8 @@ async function validatedMediaResults(results, type) {
           url: item.thumbnailUrl,
           type
         });
+        // An HTTP status from the server comes back as a result (2.5d); handle it as before.
+        if (preflight?.ok === false) throw new Error(preflight.error || 'The media file could not be checked.');
         next.downloadable = Boolean(preflight.downloadable);
         next.downloadUrl = preflight.url || item.thumbnailUrl;
         next.downloadKind = 'thumbnail';

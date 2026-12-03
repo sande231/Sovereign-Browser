@@ -333,8 +333,10 @@ function renderModelSetupIndicator() {
 
 const networkConfirm = document.querySelector('#network-confirm');
 let pendingNetworkAction = null;
+let pendingNetworkTarget = '';
 function clearNetworkConfirm() {
   pendingNetworkAction = null;
+  pendingNetworkTarget = '';
   networkConfirm.hidden = true;
   window.sovereign.network.setConfirmVisible(false);
 }
@@ -346,6 +348,18 @@ document.querySelector('#network-confirm-cancel').addEventListener('click', () =
 document.querySelector('#network-confirm-continue').addEventListener('click', () => {
   const action = pendingNetworkAction;
   if (action) chooseNetworkMode(action, { confirmed: true });
+});
+
+// Phase 2.5c: Go Online from a tab's Offline notice asks here first; nothing switches until Continue.
+window.sovereign.network.onConfirmOnline?.(request => {
+  if (!currentState.network?.offline) return;
+  pendingNetworkAction = options => window.sovereign.network.setMode('online', options);
+  pendingNetworkTarget = 'online';
+  networkConfirm.hidden = false;
+  networkConfirm.setAttribute('aria-label', 'Confirm Online mode');
+  document.querySelector('#network-confirm-message').textContent = String(request?.message || 'Switch to Online?');
+  window.sovereign.network.setConfirmVisible(true);
+  document.querySelector('#network-confirm-cancel').focus();
 });
 
 function renderNetworkMode(network) {
@@ -361,7 +375,8 @@ function renderNetworkMode(network) {
   networkModeToggle.title = offline
     ? 'Offline mode: nothing leaves this computer. Click to go online.'
     : 'Online: websites and web search can use the internet. Click to go offline.';
-  if (offline && pendingNetworkAction) clearNetworkConfirm();
+  // A pending confirmation is cleared once the mode it asked for is reached.
+  if (pendingNetworkAction && (pendingNetworkTarget === 'online' ? !offline : offline)) clearNetworkConfirm();
   // Asked only while Online and only until the user has chosen (the choice is saved).
   networkIntro.hidden = Boolean(network.choiceMade) || offline || !networkConfirm.hidden;
 }
@@ -371,6 +386,8 @@ async function chooseNetworkMode(action, options) {
     const network = await action(options);
     if (network.needsConfirm) {
       pendingNetworkAction = action;
+      pendingNetworkTarget = 'offline';
+      networkConfirm.setAttribute('aria-label', 'Confirm Offline mode');
       networkConfirm.hidden = false;
       document.querySelector('#network-confirm-message').textContent = network.message;
       window.sovereign.network.setConfirmVisible(true);

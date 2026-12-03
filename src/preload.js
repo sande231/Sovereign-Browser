@@ -32,6 +32,11 @@ contextBridge.exposeInMainWorld('sovereign', {
       const listener = (_event, state) => callback(state);
       ipcRenderer.on('network:state', listener);
       return () => ipcRenderer.removeListener('network:state', listener);
+    },
+    onConfirmOnline: callback => {
+      const listener = (_event, request) => callback(request);
+      ipcRenderer.on('network:confirm-online', listener);
+      return () => ipcRenderer.removeListener('network:confirm-online', listener);
     }
   },
   openSearch: payload => ipcRenderer.send('browser:open-search', payload),

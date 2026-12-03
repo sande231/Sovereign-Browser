@@ -8078,3 +8078,669 @@ sensitive-gate tests passed
   - Fixes (a)–(e) confirmed present in the files.
   - 21 changed files (15 modified, 6 new). Nothing committed.
 - **Task 2d marked DONE by Sandeep (2026-11-27).** The 21 files are staged on `phase-2/test-switch-gate`; Sandeep commits and pushes. Open follow-ups: the P2 list (Task 2c PLAN §13.5, §14.7, §14.8; Task 2d REVIEW Round 5 (c)). `~/sov-audit-raw-2d` can be deleted after the PR is merged.
+
+## Phase 2.5: answer quality and small fixes
+**Status: DONE (Sandeep, 2026-12-03).** PLAN approved 2026-11-28 with changes (below); built 2.5a → 2.5b → 2.5c → 2.5d.
+- **Branch:** `phase-2.5/answer-quality`, created from `main` at `9da0458`, which matched `origin/main` after `git fetch` (0 ahead, 0 behind).
+- **Working rules (Sandeep, 2026-11-28):**
+  - No commit, push or git config change by Claude; staging only after Sandeep's DONE.
+  - Raw captures, receipts, `.env`, `mitm-*`, `audit.flow` and `.zim` files are never committed.
+  - No privacy or trust rule is loosened: the "Supported" criteria, the network allowlist, Offline blocking and the sensitive-topic guard.
+  - Electron suites must exit non-zero on failure. After each task: `npm test` plus every Electron suite, with exit codes reported.
+  - Everything is recorded here.
+- **Order:** 2.5a → 2.5b → 2.5c → 2.5d. Investigation done read-only, 2026-11-28.
+
+### PLAN (Claude)
+
+#### 0. Test command
+- `package.json` has **no `test` script**, so `npm test` fails today ("Missing script: test").
+- Proposal: add `"test": "npm run check"`. `npm test` then runs the same 60-step unit and integration chain as `npm run check`.
+- The Electron suites stay separate (`npm run test:electron:<name>`). After each task Claude runs all of them except `media-chat-live` (needs the internet), with `auto-setup-shutdown` cleaned up afterwards. That's **23** today, 24 after 2.5c.
+- **Decision 0.**
+
+#### 2.5a Source excerpts fallback
+**A1. The answer pipeline (traced 2026-11-28, `main` @ 9da0458)**
+1. `src/ask.js:2214` `streamWebAnswer`:
+   - search (`search.query`), then `search.readSources` (2242);
+   - evidence list `evidenceResultsForSources(response.results, sourceBundle.sources)` (2250; built at `ask.js:1674`: one entry per **search result**, with `snippet` = the source's `evidenceText` when a page was read);
+   - prompt `buildSourceAnswerMessages(question, sourceBundle.sources)` (2255);
+   - `summarize` (2261);
+   - **`finalizeSearchAnswerWithMeta(output, evidenceResults, question)` (2266)**;
+   - display: the note is the fallback's label when `outcome !== 'ai-generated'` (2276–2281); trust label via `finishAnswerTrust` (2282).
+2. `src/source-reader.js:696` `readSourcePages`: the first 5 results, **one source per result in the same order**; pages read for the top 3 (`MAX_SOURCE_PAGES`, line 4), snippets for the rest. `trimContextToLimit` (568) trims passages to `SOURCE_CONTEXT_CHAR_LIMIT` (12), and may turn a page source back into a snippet source, but keeps the count and order.
+3. `src/search-utils.js:144` `buildSourceAnswerPrompt`: numbers sources `[1]`–`[5]` in that order; up to 3 passages of 900 characters each. The system prompt (9–20) includes "**If the snippets do not contain enough evidence, say the evidence is insufficient**" (line 18).
+4. Model limits (`src/ai/ai-engine-entry.js`): `context_window_size: 4096` (61), `temperature: 0.1`, **`max_tokens: 420`** (79) for answers.
+
+**A2. Every check that can trigger the fallback** (all in `src/search-utils.js` `finalizeSearchAnswerWithMeta`, lines 869–903)
+- **Precondition, which fallback:**
+  - `fallbackSourceAnswer(question, results)` (516) returns excerpts only if `hasPageEvidence` (356), meaning at least one page was read → label **Source excerpts** (`fallbackSourceAnswerWithMeta`, 859).
+  - Otherwise `fallbackSearchAnswerWithMeta` (838) → **Search snippet excerpts**, or "No reliable answer" when even the snippets don't overlap the question (750, 840).
+- **F1, line 878, `model-output-empty`:** nothing is left after `stripInvalidCitations` (202) and whitespace clean-up.
+- **F2, line 878, `model-output-insufficient`:** the word "insufficient" appears **anywhere** in the output. One hedging sentence discards an otherwise good answer, and the system prompt (line 18) invites that wording.
+- **F3, line 887, `model-output-had-invalid-citations` / `-had-no-supported-citations`:** **no** sentence survives `synthesizeDistinctCitedSentences` (709). Per sentence it drops:
+  - (a) "incomplete" sentences (`sentenceLooksComplete`, 241): under 24 characters after removing citations, contains `?`, ends with `,;:`, or ends with a connector word such as "and", "the" or "with". A sentence cut off by the 420-token limit lands here.
+  - (b) no supported citation (`supportedCitationNumbers`, 298): `validCitationNumbers`, then `citationSupportsSentence` (264). The latter needs the sentence's content terms beyond the question to match the cited result's title and evidence text: at least 2 such terms, or 1 plus 3 shared in total.
+  - (c) near-duplicates merge (`claimsAreRedundant`, 693; for causal questions the thresholds are 0.68 / 0.74); at most 4 sentences (`MAX_FINAL_SENTENCES`, line 5).
+- **F4, line 898, `model-output-had-invalid-citations`:** **any** citation number outside `1…evidenceResults.length` (`invalidCitationCount`, 360) → excerpts, even if good sentences remain. (Line 907 would otherwise keep them as "Checked AI answer", but line 898 catches this first whenever excerpts exist.)
+- **F5, line 898, `model-output-contained-process-text`:** `answerMetaText` (374) matches phrases such as "evidence provided", "source urls", "citation numbers" or "sufficient to answer".
+- **F6, line 898, `model-output-too-thin-for-causal-question`:** `asksForCause(question)` (344: why, cause(s/d), reason(s)) and fewer than 2 distinct supported sentences. **"Why is the sky blue?" is causal**, so it needs at least 2 distinct cited sentences. A 1B model's short answer, or two similar sentences merged by F3(c), triggers it.
+- **Display only:** `answer-trust.js:17` `computeTrustLabel` gives `excerpts` (or `not-found` if an excerpt block lacks a valid ending citation) for `source-excerpts` outcomes.
+- **Numbering note (checked, not a cause as written):** the prompt numbers `sourceBundle.sources` 1–5, and the checks index `evidenceResults` by search-result order. Both follow the first 5 results in the same order (`readSourcePages` keeps order and count), so `[n]` refers to the same result.
+  - One gap: `evidenceResults` holds **all** search results, so a citation `[6]`–`[10]` counts as "valid" for F4 even though the model never saw those sources. The probe records this.
+
+**A3. Hypotheses** (to be decided by data):
+- **F6:** a causal question with fewer than 2 distinct supported sentences.
+- **F2:** an "insufficient" hedge discards the whole answer.
+- **F3(b):** term overlap too strict for a paraphrase.
+- **Truncation** at `max_tokens: 420`, feeding F3(a).
+- **New, from the 2.5b investigation:** Wikipedia inline reference markers (`[3]`, `[12]`) survive into page passages. The model may copy them into its answer as if they were source numbers, so F4 sees "invalid citations".
+- Today only the final `reason` is kept, so we can't tell which check fired.
+
+**A4. Logging-only probe** (built first; no behaviour change):
+- `src/search-utils.js`: a new **pure** `diagnoseSearchAnswer(text, results, question)`. It returns **counts and codes only, with no question, answer, source text or URL**:
+  - the final `outcome` and `reason` (taken from the unchanged `finalizeSearchAnswerWithMeta`);
+  - `hasPageEvidence`, sources in prompt, `evidenceResults.length`, page sources;
+  - `causal` and `comparison` flags;
+  - output characters and sentences, whether it ends with sentence punctuation, and a likely cut-off at `max_tokens`;
+  - `containsInsufficient`, `hasMetaText`, `invalidCitations`, citation numbers used;
+  - per sentence: characters, the completeness rule that failed (if any), cited and supported numbers, `sharedBeyondQuestion` / `sharedTotal`, and `redundantWith`;
+  - `distinctCount`, `removedUnsupported`.
+- `src/ask.js` `streamWebAnswer`: one `console.info('[Sovereign answer-probe] ' + JSON…)` after `finalizeSearchAnswerWithMeta`, in the Ask page's own console only. No IPC, file, network, receipt or UI change.
+- **Tests first:** `tests/search-answer-diagnose.test.js` (Node):
+  - one fixture per F1–F6 → the expected reason and rule codes;
+  - `diagnose(...).reason === finalize(...).reason` for every fixture;
+  - the JSON contains none of the fixture's question, answer, passage or URL text.
+- **Lifetime:** the `console.info` is removed at the end of 2.5a, once the fix is in. The pure helper stays, with its tests.
+
+**A5. Fixed set of 10 questions** (all `none` on the Strict guard, checked 2026-11-28):
+
+| # | Question | Kind |
+|---|---|---|
+| 1 | Why is the sky blue? | causal, the known case |
+| 2 | Why do leaves change color in autumn? | causal |
+| 3 | What causes ocean tides? | causal |
+| 4 | How does a rainbow form? | mechanism |
+| 5 | How do airplanes stay in the air? | mechanism |
+| 6 | What is photosynthesis? | definition |
+| 7 | What is the difference between weather and climate? | comparison |
+| 8 | What is the capital of Australia? | short fact |
+| U1 | What colour was the front door of Ada Lovelace's childhood home? | **unanswerable**: sources won't contain it |
+| U2 | How many visitors climbed the Eiffel Tower on 3 March 1923? | **unanswerable** |
+
+- **Run:** a copy of `~/sov-audit-base`, Online, Search the web ticked, local knowledge unticked, a new chat per question.
+- **3 runs each** (30 answers), driven by Claude's scratch Electron script outside the repo, the Task 2d probe pattern. No capture or extension needed; network use is the same as normal (SearXNG and the source pages, all in the receipt).
+- **Output:** a table here (question × run → outcome, reason, per-sentence rule codes). No answer text.
+
+**A6. Fix** (chosen from the probe data, all inside `finalizeSearchAnswerWithMeta`, src/search-utils.js 869–903). **Every sentence that is shown must still pass the unchanged per-sentence checks** (`sentenceLooksComplete`, `supportedCitationNumbers` / `citationSupportsSentence`, the redundancy merge), and the answer-trust "Supported" rules (`answer-trust.js`) are untouched.
+- **A6-1, the "insufficient" hedge (F2):** instead of discarding the whole answer when the word appears anywhere, drop only the sentences that say the evidence is insufficient. Keep the answer if at least one supported sentence remains; otherwise fall back as today. An unanswerable question, where the model only hedges or cites nothing supported, still falls back.
+- **A6-2, thin causal answers (F6):** accept a causal answer with **1** distinct supported sentence if that sentence states a cause (`sentenceSupportsCause`, search-utils.js 348). Otherwise it still needs at least 2. **This changes when an AI answer is shown instead of excerpts, and you would notice it. It doesn't change what counts as supported.**
+- **A6-3, inline wiki markers (A3, new):** removed from passages in 2.5b's extractor, so they can't become fake citations.
+- **Only if the data shows it:** raise `max_tokens` from 420 (`ai-engine-entry.js:79`) if truncation dominates.
+- **Not done without asking:** loosening `citationSupportsSentence` thresholds (F3b), accepting invalid citation numbers (F4), or any change to `answer-trust.js` labels.
+- **Done when:** across the 3 runs, **at least 6 of the 8 answerable questions** get a written answer with citations in at least 2 of 3 runs; **U1 and U2 fall back (excerpts or Not found) in every run**; and the full test chain plus all Electron suites pass.
+- **Files:**
+  - `src/search-utils.js` (probe helper, fix);
+  - `src/ask.js` (probe line, added then removed);
+  - `src/ai/ai-engine-entry.js` (only if truncation);
+  - `tests/search-answer-diagnose.test.js` (new);
+  - fix cases added to an existing or new `tests/search-answer-fallback.test.js`, all fixtures with no network.
+- **Risks:**
+  - A6-1 could let a partly hedged answer through. Mitigation: only supported sentences survive, and the hedge sentence is removed.
+  - A6-2 could show a one-line causal answer. Mitigation: it must cite a supporting source and state a cause.
+  - The model's output varies, so 3 runs per question.
+- **Sandeep's manual test:** ask questions 1, 6 and U1 in Ask AI with Search the web on. Expect written, cited answers for 1 and 6, and excerpts or Not found for U1.
+
+#### 2.5b Cleaner excerpts
+- **Cause:** both web pages (`readOneSource`) and Kiwix articles (`src/main.js` 5330–5333) go through `extractReadableText` (`src/source-reader.js:208`) → `htmlToText` (193) → `selectRelevantPassages` (391). The noise filters `removeNoisyElements` (144: class/id word list) and `isBoilerplateLine` (189) don't cover MediaWiki reference lists, so lines like "^ Farber, Madeline (2017-08-11)… Archived from the original" reach the excerpts (Task 2c PLAN §14.8 item 1).
+- **Change** (`src/source-reader.js` only):
+  - (1) Before text conversion, remove MediaWiki reference blocks by class: `ol.references`, `div.reflist`, `div.mw-references-wrap`, `span.mw-cite-backlink`, and inline `sup.reference` markers (A6-3).
+  - (2) A line filter in `htmlToText` that drops lines starting with `^` or `↑`, lines starting with "Retrieved <date>", lines containing "Archived from the original", and short citation-list lines (`ISBN …`, `doi:`, `PMID`).
+  - The rules are anchored at the start of a line, or are exact phrases, so they don't remove ordinary sentences.
+- **Tests:** a new `tests/source-reader-references.test.js` (Node, no network):
+  - a MediaWiki-shaped fixture with a reference list and inline `<sup class="reference">[3]</sup>` → none of those strings in the extracted text or passages, and the article sentences kept;
+  - a negative case: an ordinary paragraph starting with "Retrieved data shows…" mid-text, or "The archive was…", is kept;
+  - the existing `tests/knowledge-backend.test.js` and `source-reader` cases still pass.
+- **Risks:** a page that uses those class names for real content (unlikely); a legitimate line starting with "^". These are covered by the anchored rules and the negative tests.
+- **Sandeep's manual test:** Offline, local knowledge on, "What is a solar eclipse?". If excerpts appear, no "^ …", "Retrieved …" or "Archived from the original" lines.
+
+#### 2.5c In-tab Offline notice
+- **Today:** a blocked navigation fails with `ERR_BLOCKED_BY_CLIENT`. `did-fail-load` (`src/main.js` 3033–3044) sets the tab title to "Offline" and sends `offlineLoadMessage` (4294) to the **toolbar status line**, which clears after 3.6 s (`src/renderer.js:106`). The web view stays blank.
+- **Recommended design:**
+  - On that offline failure in a **web tab**, main loads a local page, `sovereign://offline/?u=<original url>&r=<reason>`, into the tab with `loadURL`.
+  - **No network:** the internal protocol serves a local file (`setupInternalProtocol`, 477), the `sovereign:` scheme is in the receipt's ignored schemes, and the Offline layers block only `http(s)`.
+  - The page shows the same `offlineLoadMessage` text and a **Go Online** button. The web view has **no preload**, so the page gets no API.
+  - The button is a link to `sovereign://offline/go-online`. The web tab's `will-navigate` handler accepts that **only if the tab's current URL is the `sovereign://offline/` page**. It then switches to Online through the existing `setNetworkMode('online')` and loads the original URL.
+  - Websites can't reach it: they can't navigate to `sovereign:` (`normalizeAddress`), and a request from any other page is ignored.
+  - The tab keeps showing the **original URL** and the title "Offline".
+  - The status-line message stays as it is, so `offline-mode` expectations don't change.
+  - Switching Online by the toolbar instead also reloads tabs that show the notice.
+- **Alternative (not recommended):** a separate trusted view with the preload, swapped in for the tab. More code, and it needs a new IPC sender rule.
+- **Receipt behaviour:** unchanged. The blocked request is still recorded exactly as today (`recordOfflineBlocked`); the notice page load is `sovereign:` and ignored.
+- **Files:**
+  - `src/main.js`: the did-fail-load branch, the web-tab `will-navigate` branch, the `pageFiles` entry, and the reload on going Online;
+  - new `src/offline-notice.html` and `src/offline-notice.js`, no network and no preload;
+  - `src/styles.css` or inline styles.
+- **Tests:** a new Electron suite `tests/electron/offline-notice.test.js`. Offline, a test host mapped to a local fake server, the same pattern as `offline-mode`:
+  - (a) navigating there shows the notice in the tab: page URL `sovereign://offline/…`, the tab URL is the original, the message text and the button are present;
+  - (b) the fake server received **0** requests;
+  - (c) the receipt gained exactly the same blocked row as before the change (compared to the current `offline-mode` expectation);
+  - (d) clicking Go Online → network state Online, the original page loads, and the server gets 1 request;
+  - (e) Online, a web page navigating to `sovereign://offline/go-online` changes nothing.
+  - Plus the full regression run (`offline-mode`, `navigation-guards`, `ipc-sender` and the rest).
+- **Privacy audit:** **not required.** No new network path, no change to Offline blocking or the receipt. The suite's request counter (b) is the evidence. Claude recommends one optional Offline spot check (RUNBOOK §2 step 4, by hand) after build.
+- **Risks:** the Go Online link is a new way to switch modes; it's restricted to the notice page as above. Interaction with the reload of web tabs on going Offline: notice tabs are excluded and reload to the original URL instead.
+- **Sandeep's manual test:** Offline, type `example.com` → a message in the tab with a Go Online button → click it → toolbar shows Online and the page opens.
+
+#### 2.5d Small fixes
+1. **`media:preflight` 403 noise.**
+   - The IPC handler (`src/main.js` 5781) throws on an HTTP status from the preflight check (`preflightDownloadUrl` 2279: 2315 / 2356). The Ask page already catches it (`src/ask.js` 2302 / 2321): the image isn't offered as a download, and main logs "Error occurred in handler".
+   - **Fix:** for HTTP-status failures, return `{ downloadable: false, error }` instead of throwing. No network change.
+   - **Not in scope without asking:** getting Wikimedia to return 200 (for example by changing request headers), which is a network-behaviour change.
+   - **Test:** extend `media-chat` or add a unit case for a 403 → no handler error is logged and the item is marked not downloadable.
+2. **`model-chat` hang:** **already fixed** in Task 2c (REVIEW Round 28: each failure-handler read is limited to 3 s, then `app.exit(1)`; `tests/electron/model-chat.test.js` 361–439). Verify only. No change.
+3. **The 2 unattributed requests:**
+   - **Likely cause** (code reading; to be verified): SearXNG searches go through `net.fetch` in `makeReceiptFetch` (`src/main.js` 1064; used at 5658 and 5747) and are receipted **directly** by `fetchWithReceipt` (`src/privacy-receipt.js:461`). The web-request observer then sees the same request with no tab and no initiator, so `classifyPrivacyRequest` returns `debug-skip` (`src/privacy-attribution.js:49` / 98) and the counter rises (`src/main.js` 1163).
+   - The sensitive run made exactly **2** SearXNG searches (the address-bar `ask` search and the control question), which matches the 2. Source pages and media checks use Node `safeFetch`, which this observer never sees.
+   - **Verify:** an Electron or unit check that one search adds exactly 1 skip **and** 1 receipt row for the same URL.
+   - **Fix if verified:** `makeReceiptFetch` notes the URL and time it receipted, and the observer doesn't count a matching skip. That's a diagnostics counter only, with no receipt rows or network change. Evidence C3's ⚠️ reason would then read "explained: double-count of receipted searches".
+   - **If it isn't verified:** report only.
+- **Files:** `src/main.js` (preflight return; skip correlation), tests as above.
+- **Sandeep's manual test:**
+  - images in Ask (no error dialog, as before);
+  - export the receipt after one web search: `debug.unattributedRequestsSkipped` reads 0.
+
+#### Decisions needed now
+1. **Decision 0:** add `"test": "npm run check"` to `package.json` (recommended), or should `npm test` mean something else?
+2. **2.5a A6-1 and A6-2:** they change when an AI answer replaces excerpts (you would notice). Approve them as the candidate fixes, applied only if the probe data shows F2 or F6 firing? Recommended.
+3. **2.5c:** the local notice page in the tab, with the Go Online link restricted to that page (recommended), or the swapped trusted view.
+4. **2.5d-3:** if verified, fix the counter (recommended, diagnostics only), or report only.
+
+#### Approval and changes (Sandeep, 2026-11-28)
+- **0:** add `"test": "npm run check"`.
+- **2.5a:**
+  - Run the **baseline probe** first, then apply 2.5b and **re-run the probe**. Apply A6-1 / A6-2 only if the data still points at them, and record all three sets of numbers here.
+  - When an "insufficient" sentence is dropped (A6-1), or a causal answer has only one supported sentence (A6-2), the **trust label is at most Partly, never Supported**. The Supported criteria themselves don't change.
+- **2.5c:**
+  - Go Online must **use a confirmation, not switch instantly**.
+  - Escape any blocked URL shown on the page (shown as text).
+  - Test that a normal website navigating to the Go Online URL does nothing.
+  - Update the "no separate block page" wording in RUNBOOK, README and evidence.
+- **2.5d:** fix the unattributed counter after verifying it. Update evidence C3 **only after re-checking**.
+- **Follow-up decisions (asked 2026-11-28, answered by Sandeep):**
+  1. **Go Online confirmation.** No Online confirmation existed; the only confirmation bar is the one used for switching *to* Offline (`src/main.js:4489`, `src/renderer.js:334–378`). Go Online **reuses that toolbar bar** with a new message ("Switch to Online? …"; Continue / Cancel). The toolbar's own Online button stays one click, as today.
+  2. **C3 re-check.** The saved sensitive export is gone: `~/sov-audit-raw-2026-11` and `~/sov-audit-raw-2d` were deleted after the PRs merged, as planned. So after the counter fix, Claude runs a **fresh sensitive scenario** (no capture): address-bar search, the sensitive question (blocked), one control web question. The receipt is exported, checked, and kept outside the repo until DONE; C3 is updated from it.
+
+### CHANGES and FINDINGS (Claude builds in Phase 2.5, per Sandeep's 2026-11-28 instructions)
+#### 0. Test command (2026-11-28)
+- `package.json`: `"test": "npm run check"` added. `npm test` exit 0.
+
+#### 2.5a probe built (2026-11-28)
+- **`src/search-utils.js`:** new pure `diagnoseSearchAnswer(text, results, question)`, plus helpers `incompleteRule` and `supportCounts`, after `finalizeSearchAnswerWithMeta`; exported. It calls the unchanged `finalizeSearchAnswerWithMeta` for `outcome` and `reason`, and returns counts and rule codes only.
+- **`src/ask.js` `streamWebAnswer`:** one temporary `console.info('[Sovereign answer-probe] …')` after finalize (a `try` block; the Ask page console only).
+- **New `tests/search-answer-diagnose.test.js`** (in `check`):
+  - F1–F6 plus a passing fixture; for each, the probe reason equals the finalize reason;
+  - rule codes (too-short, trailing-connector, invalid count, citation numbers, meta text, causal flags);
+  - **no question, answer, passage, title or URL text** in the probe JSON.
+  - First run: all reasons matched. One wrong expectation in Claude's own test was corrected: the fixture sentence has no cause word, so `statesCause` is false; a positive case was added.
+
+#### 2.5a probe run 1: BASELINE (2026-11-28, before 2.5b)
+- **Setup:** scratch driver (outside the repo), a fresh copy of `~/sov-audit-base` in Claude's scratchpad, Online, Search the web on, local knowledge off, a new chat per question, 10 questions × 3 runs = 30 answers.
+- **Reasons:**
+  - `had-no-supported-citations` 11
+  - `had-invalid-citations` 9
+  - `contained-process-text` 5
+  - `passed-checks` 3
+  - `insufficient` 1
+  - `used-after-removing-invalid-citations` 1
+- **Answerable questions with a written answer: 2/24** (question 6 in runs 2 and 3, labelled Supported). Every other answerable attempt fell back to Source excerpts.
+- **Unanswerable questions falling back: 4/6.** In **run 3, both got "Supported"**:
+  - U1 had snippets only, and was a "Checked AI answer" after invalid citations were removed;
+  - U2 passed all checks with 2 term-supported sentences that don't answer the question.
+
+  The current gate doesn't reliably catch unanswerable questions; this is the known "Supported ≠ verified" limit (C14).
+- **Output shape:**
+  - median **1,891 characters** (the prompt asks for 2–5 short sentences); 24/30 over 1,400;
+  - **15/30 end mid-sentence** (the 420-token cap);
+  - **10/30 contain no citation at all**;
+  - **10/30 cite a number above 5** (up to `[13]`) although the prompt shows at most 5 sources.
+- **Against the hypotheses:** F2 ("insufficient") was the reason once and F6 (thin causal) never. The dominant triggers are **missing citations (F3)**, **out-of-range citations (F4)** and **process text (F5)**, on top of over-long, truncated output.
+
+#### 2.5b built (2026-11-28)
+- **`src/source-reader.js`:**
+  - `removeReferenceElements` removes elements whose class has a whole token from `references`, `reflist`, `mw-references-wrap`, `mw-cite-backlink`, `reference` (balanced, handles nested tags of the same name). It runs in `extractReadableText` after `removeNoisyElements`, so it covers web pages and Kiwix.
+  - `isReferenceLine` is an anchored line filter in `htmlToText`: lines starting with `^` or `↑` (after a list `- `), "Retrieved <date>", "Archived from the original", and lines starting with ISBN, ISSN, OCLC, PMID, PMC, doi: or Bibcode.
+- **New `tests/source-reader-references.test.js`** (in `check`): a MediaWiki-shaped fixture → reference lists, inline `[1]`/`[2]`/`[12]` markers and leftover lines are removed, and article sentences are kept, also in selected passages. **Negative cases** are kept: "Retrieved data shows…", "The archive was…", "reference books", and a `reference-guide` class.
+- `npm test` exit 0.
+
+#### 2.5a probe run 2: AFTER 2.5b (2026-11-28; same driver and setup, fresh profile copy)
+- **Reasons:**
+  - `had-no-supported-citations` 18
+  - `passed-checks` 6
+  - `had-invalid-citations` 4
+  - `insufficient` 2 (**both U1**)
+- **Answerable questions with a written answer: 4/24** (was 2/24): question 4 in run 1, and question 5 in runs 1–3.
+- **Unanswerable questions falling back: 4/6** (unchanged): **U2 was answered and labelled Supported in runs 1 and 3**, with term-supported sentences that don't answer the question.
+- **Output shape:**
+  - median 1,669 characters (was 1,891); 22/30 over 1,400;
+  - **9/30 cut mid-sentence** (was 15);
+  - **17/30 with no citation at all** (was 10);
+  - any invalid citation 6/30 (was 10); citation above 5 in 6/30 (was 10).
+- **Effect of 2.5b:** fewer out-of-range citations (the wiki `[n]` markers no longer reach the model) and no process-text fallbacks. The main problem is now the model writing long answers **without any citations**.
+- **A6-1 / A6-2 NOT applied**, as Sandeep's rule requires:
+  - F6 was the primary reason 0 times in both runs.
+  - F2 was the primary reason 3 times in total. **All were unanswerable questions** (U1 twice after 2.5b; once at baseline), so the existing "insufficient" rule did the right thing, and A6-1 would have turned correct fallbacks into answers.
+- **Done criterion not met:** 4/24, with 1 answerable question in 2 of 3 runs; the target is at least 6 of 8 questions. Reaching it needs a fix outside the approved candidates, so Claude stops and asks (Round below).
+
+#### 2.5a decisions after probe run 2 (asked and answered by Sandeep, 2026-11-28)
+1. **Fix chosen: "Prompt + length, then re-run".**
+   - Tighten only the web-source prompt; lower the answer length for web answers only.
+   - All checks and the Supported rules stay unchanged.
+   - Then probe run 3. If the target is still missed, finish 2.5a with the data and defer to Phase 4 (the fine-tuned citation model).
+   - Not offered as a recommendation: accepting uncited sentences or keeping answers after stripping invalid numbers, which would loosen the trust rules.
+2. **U2 finding: "Record it, separate task".** No behaviour change in Phase 2.5.
+   - Recorded in `docs/evidence.md` C14 as a new example.
+   - **Proposed separate task, not started:** an "answers the question" check, for example requiring a kept sentence to contain the question's key terms beyond stop words, or the answer falls back. It needs its own PLAN, tests and a probe run, because it changes behaviour (more fallbacks).
+
+#### 2.5a fix built (2026-11-28)
+- **`src/search-utils.js` `buildSourceAnswerPrompt`:**
+  - "Use 2-5 short sentences…" → "**Answer in 2 to 4 short sentences, then stop.**"
+  - "Every factual claim should cite…" → "**End every sentence with the number of the source that supports it, in square brackets, for example [1]. Use only the numbers 1 to N.**" (N = the number of sources in the prompt; the old line is kept when there are none.)
+  - New: "**Do not describe the sources, the evidence or how you wrote the answer.**"
+  - Prompt version tag `…-source-pages` → `…-source-pages-2.5a`.
+  - The system prompt (including its "insufficient" sentence, which protects unanswerable questions) is unchanged.
+  - **Note:** dataset collection (`src/dataset-collection.js`) uses the same prompt, so newly collected examples carry the new wording and version tag.
+- **`src/ai/ai-engine-entry.js` `summarize(messages, onChunk, options)`:** an optional `options.maxTokens`, accepted only as an integer from 1 to 420 (`DEFAULT_MAX_TOKENS`), otherwise 420. Every existing caller is unchanged.
+- **`src/ask.js`:** `WEB_ANSWER_MAX_TOKENS = 250`, passed only by `streamWebAnswer`.
+- **Tests:** `tests/search-answer-diagnose.test.js` checks the new prompt lines, the range "1 to 2" for 2 sources, no range with 0 sources, and the version tag. `npm test` exit 0; the engine bundle was rebuilt with the new limit.
+
+#### 2.5a probe run 3: AFTER 2.5b + prompt/length fix (2026-11-28; same driver and setup, fresh profile copy)
+- **Passes 1–2 (valid):**
+  - reasons: `passed-checks` 16, `had-no-supported-citations` 3, `insufficient` 1 (U1 twice);
+  - **answerable questions written: 14/16, all labelled Supported**;
+  - per question (of 2): Q1 0, Q2 2, Q3 1, Q4 2, Q5 2, Q6 1, Q7 2, Q8 2;
+  - **U1 fell back both times** (Source excerpts); **U2 was answered and labelled Supported both times** (the recorded C14 limit; separate task proposed);
+  - output shape: **median 748 characters** (was 1,891 at baseline, then 1,669); **0** over 1,400; **0** invalid citations (was 10, then 6); 5/30 with no citation (was 10, then 17); 6 cut mid-sentence (was 15, then 9).
+- **Pass 3 (invalid, environment):**
+  - from question 3 on, every question returned "Not found" with **no probe line**: the search returned no results, so the answer step never ran;
+  - cause: **SearXNG's upstream engines rate-limited the probe** after about 90 searches in about 25 minutes (`docker logs sovereign-searxng`: brave and google cse "Suspended: too many requests", mojeek and qwant "access denied", duckduckgo CAPTCHA and timeout; a direct query to SearXNG returned 0 results).
+  - Not caused by the fix. Pass 3 will be repeated once the engines recover.
+- **Against the done criterion so far** (questions written in at least 2 of 3 runs; pass 3 pending): 5 questions are already at 2/2 (Q2, Q4, Q5, Q7, Q8), and Q3 and Q6 are at 1/2.
+- **Unanswerable:** U1 meets the criterion; **U2 does not**. It's answered as Supported, a pre-existing limit (baseline run 3 and run 2 too) that this fix doesn't change. Sandeep chose to record it and handle it in a separate task. **Corrected in "Pre-DONE questions" below:** U2 fell back in 2 of 3 baseline runs, so its fallback rate regressed in Phase 2.5.
+
+#### 2.5a/2.5b regression (2026-11-28)
+- `npm test` EXIT 0.
+- **All 22 Electron suites EXIT 0** (logs in `~/sov-electron-runs/25ab/`, each read): model-chat, auto-setup-shutdown (cleaned), generation-shutdown, downloads, browser-features, ui-smoke, stage1-usability, attachments, home-attachments, pdf-attachments, media-chat, permissions, chat-deletion, single-instance, ask-layout, safe-redirects, offline-mode, sensitive-guard, local-knowledge, navigation-guards, test-switch-gate, ipc-sender. `media-chat-live` skipped (needs the internet).
+- Deliberate-refusal error lines unchanged: chat-deletion 7, ipc-sender 7, local-knowledge 5, media-chat 3, safe-redirects 1.
+
+#### 2.5c built (2026-11-28)
+- **New `src/offline-notice.html` and `src/offline-notice.js`:**
+  - a local page with a strict CSP (`default-src 'none'`, `script-src 'self'`, `connect-src 'none'`);
+  - shows the message and the blocked address with `textContent` only, and a **Go Online** button that navigates to `sovereign://offline/go-online`;
+  - loaded in a web tab, so there's **no preload or API**.
+- **`src/main.js`:**
+  - `pageFiles` gains `offline` → `offline-notice.html`.
+  - In the web tab's `did-fail-load`, when Offline blocked the load (`-20`), the existing status message is sent as before, **and** the tab loads `sovereign://offline/?u=<address>&m=<message>` (`offlineNoticeUrl`; address capped at 2,000 characters). `tab.offlineNoticeFor` remembers the address.
+  - In `did-navigate`, a notice page keeps `tab.url` as the blocked address and the title "Offline"; `did-navigate-in-page` ignores notice URLs.
+  - In the web tab's `will-navigate`, **every `sovereign:` navigation is refused**. The only exception, `sovereign://offline/go-online`, is accepted only when the tab's current page is the notice, the tab has a blocked address and the app is Offline. It then calls `requestOnlineConfirmation` (no switch).
+  - `requestOnlineConfirmation` sends `network:confirm-online` with "Switch to Online? This tab will load <host> from the internet." to that window's toolbar.
+  - `reloadOfflineNoticeTabs`, called in `setNetworkMode`'s Online branch after the network layers are restored, loads the blocked address in tabs that show the notice.
+- **`src/preload.js`:** `network.onConfirmOnline(callback)`.
+- **`src/renderer.js`:**
+  - the toolbar shows the **existing confirmation bar** with that message and `aria-label` "Confirm Online mode";
+  - Continue → `network.setMode('online', { confirmed: true })`; Cancel → nothing.
+  - Clearing a pending confirmation is now direction-aware (`pendingNetworkTarget`): an Offline confirmation clears once Offline, an Online one once Online. Before, any confirmation cleared while Offline, which would have hidden this one at once.
+  - The toolbar's own Online button is unchanged (one click).
+- **Receipt:** unchanged. The blocked request is still recorded once by `recordOfflineBlocked`; the notice page is `sovereign:` (an ignored scheme).
+- **Network:** no new path. Offline blocking is unchanged; the notice and Go Online make no request until the user confirms and the mode is Online.
+- **Docs:** RUNBOOK §2 step 4 (notice page, don't click Go Online during the audit run); README Offline section (one sentence); evidence C4 (adds the new suite). No "block page" claim remains.
+- **New Electron suite `tests/electron/offline-notice.test.js`** (`test:electron:offline-notice`; in `check:tests`; covered by the exit-code guard, now 24 suites):
+  - (a) a blocked address with `<b>` and quotes shows the notice: the message, the address as text (no `<b>` element), the Go Online button, no `window.sovereign`; the tab keeps the original URL and the title "Offline"; the status message is unchanged;
+  - (b) **0 requests** reached the fake server while Offline;
+  - (c) **exactly one receipt row** for the blocked address ("blocked");
+  - Cancel → the confirmation bar appears, stays Offline, and still 0 requests;
+  - (d) Continue → Online, the original page loads, **1** request;
+  - (e) an ordinary website (Online) navigating to `sovereign://offline/go-online` → stays on its page, no confirmation, mode unchanged; then going Offline shows no confirmation.
+  - First run: EXIT 0 (`{"ok":true,"requests":2,"receiptRows":1}`).
+- **Privacy audit:** not required, as planned (no new network path, no Offline or receipt change). Optional: Sandeep's manual check of RUNBOOK §2 step 4.
+
+#### 2.5c regression: 2 suites failed; two decisions asked and fixed (2026-11-28)
+- **First full run after 2.5c** (logs in `~/sov-electron-runs/25c/`): `npm test` 0; 21 suites EXIT 0, including the new `offline-notice`. **`offline-mode` EXIT 1** ("no STUN datagram after going Offline", 13 vs 12, `tests/electron/offline-mode.test.js:505`). **`sensitive-guard` EXIT 1** (case `9-offline-mode`, which reruns `offline-mode`).
+- **Decision 1 (Sandeep): "Notice for user navigations only".**
+  - The first explanation: tabs blocked by the **automatic reload when switching to Offline** now showed the notice page instead of Chromium's inert error page, and the test's injected STUN script could run there (loopback, which Offline's WebRTC policy doesn't cover).
+  - Fix: `reloadWebTabsForOffline` marks the reloaded contents (`offlineSwitchReloads`, a WeakSet). `did-fail-load` skips the notice for a marked tab, and `did-navigate` clears the mark. Such tabs keep today's blank view plus the toolbar message.
+  - New suite cases: (f) no notice in tabs reloaded by the switch to Offline; (g) a navigation the user starts in that tab while Offline does show the notice, with 0 requests.
+  - `offline-mode` **still failed**, so this wasn't the whole cause.
+- **Decision 2 (Sandeep): "Only the tab that asked".**
+  - The real cause: the planned rule "when the app goes Online, every tab showing the notice reloads its blocked page" (`reloadOfflineNoticeTabs`) raced with the test's own `page.loadURL(…?probe=0)` after `setMode('online')`. It reloaded `page#x`, which runs probes automatically, so a STUN probe fired after the next switch to Offline.
+  - Fix:
+    - `requestOnlineConfirmation` remembers the asking tab (`pendingOnlineNoticeTab`);
+    - `setNetworkMode`'s Online branch calls `loadPendingOnlineNoticeTab` (only that tab, only if it still shows the notice);
+    - the `network:confirm-visible` handler forgets the request when the bar closes (Cancel, or after Continue);
+    - while already Online, a notice's Go Online loads its page directly with no confirmation;
+    - switching Online with the toolbar leaves notice tabs as they are.
+  - New suite case (h): toolbar Online → the notice tab doesn't reload and makes no request; Go Online → the page loads, with no confirmation bar and 1 request.
+- **After both fixes:** `offline-notice` EXIT 0 (`{"ok":true,"requests":3,"receiptRows":1}`); `offline-mode` EXIT 0. **No existing test was changed.**
+- **Full rerun after both fixes** (logs in `~/sov-electron-runs/25c-2/`): all 23 Electron suites EXIT 0, including `offline-mode` and `sensitive-guard`.
+  - But **`npm test` EXIT 1**: `tests/network-exits.test.js` extracts the body of `reloadWebTabsForOffline` and runs it in a VM with fake tabs, and the function now referred to a module-level `offlineSwitchReloads` WeakSet that the VM doesn't have (ReferenceError).
+  - **Fixed in the code, not the test:** the mark is now a property on the `webContents` itself (`sovereignOfflineSwitchReload`), set in `reloadWebTabsForOffline`, read and cleared in `did-fail-load`, and cleared in `did-navigate`. Same behaviour, and the function is self-contained again.
+  - `node tests/network-exits.test.js` passes; **`npm test` EXIT 0**. A full Electron rerun is in progress (`~/sov-electron-runs/25c-3/`).
+- **2.5c final:** full Electron rerun after the self-contained fix (`~/sov-electron-runs/25c-3/`): **all 23 suites EXIT 0**, including `offline-mode`, `sensitive-guard` and `offline-notice`. `npm test` EXIT 0. Refusal error counts unchanged. **2.5c done.**
+
+#### 2.5d built (2026-11-28)
+1. **`media:preflight` 403 (no network change):**
+   - New `src/media-preflight-result.js`: `mediaHttpStatusError(status)` (code `MEDIA_HTTP_STATUS`, the same message as before: "The server returned HTTP <n> before download.") and `preflightFailureResult(error)`.
+   - `src/main.js`: `preflightMediaUrl` throws the coded error for a non-OK status. The `media:preflight` handler returns `{ ok: false, downloadable: false, error }` **only** for that code; every other failure (blocked address, Offline, not an image) still throws as before.
+   - `src/ask.js`: at both preflight call sites, `ok === false` is rethrown locally into the **existing** `catch`, so the card shows exactly what it did before; only main's "Error occurred in handler" log noise goes.
+   - `preflightDownloadUrl` (downloads) is unchanged. Getting Wikimedia to answer 200 is out of scope (it would need a request-header change).
+   - New `tests/media-preflight-result.test.js` (in `check`): the conversion, other errors not converted, plus a static check of the throw site, the handler's catch, and both Ask call sites.
+   - The `media-chat` fixtures weren't extended: they fix exact card counts, and adding a 403 card would have changed existing assertions.
+2. **`model-chat` hang:** verified only. The Task 2c fix (REVIEW Round 28: each failure-handler read limited to 3 s, then `app.exit(1)`) is in place, and `model-chat` EXIT 0 in every run on 2026-11-28. No change.
+3. **The 2 unattributed requests:**
+   - **Verified before the fix** with Claude's scratch driver: the Task 2c sensitive scenario (address-bar search "ask", the fever question blocked, the control web question "Why is the sky blue?"), the receipt export captured by stubbing the Save dialog in the driver process only, and a fresh copy of `~/sov-audit-base`. Result: `unattributedRequestsSkipped = 2`, with **2 SearXNG search rows** (Search, Ask AI web retrieval), 1 sensitive "blocked" row, and "fever" 0 times.
+   - **Fix:** `src/privacy-attribution.js` `createReceiptedFetchTracker({ ttlMs: 60000 })`, which marks and consumes per normalised URL (counted marks, expiring). `src/main.js`: `makeReceiptFetch` marks the URL just before `fetchWithReceipt`; `recordPrivacyWebRequest` consumes a matching mark **instead of** counting a `debug-skip`. Unmarked requests are still counted. This is the diagnostics counter only: no receipt row, network or attribution change.
+   - New `tests/receipted-fetch-tracker.test.js` (in `check`): consumed once per mark, two identical searches, URL normalisation, a different URL not consumed, expiry, invalid URLs ignored, plus a static check of both wiring points.
+   - **C3 re-check: a fresh sensitive run after the fix** (same driver, 2026-11-28 16:10, fresh profile copy, no capture): **`unattributedRequestsSkipped = 0`, still 2 SearXNG search rows**; the sensitive receipt has an empty query, "Not sent: sensitive topic (medical)", and the row "blocked (sensitive topic: medical) – nothing sent"; "fever" 0. The export is kept at `~/sov-audit-raw-2.5/sensitive-after-2.5d.json` (folder mode 700) until DONE.
+   - SearXNG's upstream engines were still rate-limited (from the 2.5a probe), so the control question got no results. The request to SearXNG was still made and receipted, which is what this check needs.
+   - **Docs:**
+     - `docs/evidence.md` C3 ⚠️ → **✅**, with the explanation and the re-check; all other C3 limits kept; the new test added. **Note:** Sandeep chose to keep C3 ⚠️ on 2026-11-24 while the 2 requests were unexplained. The approved Phase 2.5 plan allows the update after the re-check, and that's done.
+     - README: the guarantees-table limit and the audit-limits bullet now say the double count was found and fixed.
+- **2.5d regression** (`~/sov-electron-runs/25d/`): `npm test` EXIT 0; **all 23 Electron suites EXIT 0**; refusal error counts unchanged. `media-chat`'s 2 remaining `media:preflight` handler errors are its deliberate "not a direct image file" fixtures, which correctly still throw. **2.5d done.**
+
+#### 2.5a closed (2026-11-28)
+- **Probe pass 3 could not be repeated.** SearXNG's upstream engines were still rate-limited at 11:16 (direct query: 0 results), after the 2.5a probe made about 90 searches. As Sandeep chose ("if the target is still missed, finish 2.5a with the data and defer to Phase 4"), 2.5a closes on the valid passes.
+- **Result against the done criterion:**
+
+  | Requirement | Result |
+  |---|---|
+  | At least 6 of 8 answerable questions written in 2 of 3 runs | **Not demonstrated.** 5 questions written in 2/2 valid passes (Q2, Q4, Q5, Q7, Q8); Q3 and Q6 in 1/2; Q1 in 0/2. Pass 3 is missing, so Q3/Q6 are undecided; at best 7/8 |
+  | U1 and U2 fall back every time | **U1 yes; U2 no.** U2 is answered as Supported, a pre-existing limit (baseline and run 2 too), recorded in evidence C14, with a separate "answers the question" task proposed. **Corrected below:** the fallback rate regressed (baseline 2/3 → 0/2) |
+
+- **What 2.5a delivered:**
+  - Written, cited answers for answerable questions: **2/24 (baseline) → 4/24 (2.5b) → 14/16 (2.5b + prompt/length)**.
+  - Median answer length **1,891 → 1,669 → 748** characters.
+  - Invalid citations **10 → 6 → 0**; process-text fallbacks **5 → 0 → 0**.
+  - All checks and the "Supported" rules unchanged.
+- **Kept:** the pure `diagnoseSearchAnswer` helper and its tests. **Removed:** the temporary `[Sovereign answer-probe]` console line in `src/ask.js`.
+- **To finish the criterion later:** re-run the 10 questions once (the scratch driver approach is described in "probe run 1"), after SearXNG's engines recover, ideally with a pause between questions. **Deferred:** the answer-quality work beyond this (Phase 4, the fine-tuned citation model).
+
+### REVIEW (Claude, Step 3: own diff as a reviewer, 2026-11-28)
+**Found and fixed:**
+1. **`removeReferenceElements` (2.5b) stopped after 50 removals** (`pass < 50`). Long Wikipedia or Kiwix articles have hundreds of inline `sup.reference` markers, so most would have survived. It's now one scan that resumes where each removed element started; it ends because the text shrinks.
+2. **The same function, on an unclosed tag, removed everything to the end of the document** (`end = output.length`), which could wipe an article. It now drops only the opening tag.
+   - Both covered by new cases in `tests/source-reader-references.test.js`: 120 markers all removed, with the text kept; an unclosed `span.reference` keeps the following text.
+3. **The 2.5c notice's address used tab state** (`tab.offlineNoticeFor`, the latest blocked address). Back or Forward between two notices could show the wrong address, or leave a dead Go Online button. `did-navigate` now reads the notice's own `?u=` (`offlineNoticeAddress`); only main creates these URLs.
+4. **A Back trap in 2.5c,** found by the new suite case: a blocked load leaves its own error entry, and the notice was a second entry after it. Back from a notice re-tried the blocked address, which loaded the notice again. Fix: `removeBlockedEntryBeforeNotice` removes the entry just before a committed notice **only if** that entry is the blocked address (`navigationHistory.removeEntryAtIndex`, Electron 38.8.6). Back now goes to the previous notice or page.
+   - Covered by new `offline-notice` case (i): Offline, block `/one` then `/two`, Back → the address bar shows `/one`, and Go Online there shows the confirmation (then cancelled).
+- **Note:** `src/generated/ai-engine.bundle.js` is a tracked build output, regenerated by `npm run build:ai` for the `maxTokens` option. It belongs in the commit.
+
+**Checked, no change needed:**
+- web tabs refuse every `sovereign:` navigation except Go Online from the notice;
+- the notice page has no preload, and shows text only;
+- `media:preflight` converts **only** HTTP-status failures; others still throw;
+- `media:preflight` has no other callers;
+- the tracker never consumes a different URL, and marks expire after 60 s;
+- `summarize` clamps `maxTokens` to 1–420; the probe console line was removed;
+- `diagnoseSearchAnswer` duplicates the completeness rules for its codes only; its **reason** is taken from the real `finalizeSearchAnswerWithMeta`, and the tests assert they match.
+- **Final run after the review fixes** (2026-11-28, logs in `~/sov-electron-runs/25-final/`, each read):
+  - **`npm test` EXIT 0**; `git diff --check` clean.
+  - **All 23 Electron suites EXIT 0:** model-chat, auto-setup-shutdown (temp profile cleaned), generation-shutdown, downloads, browser-features, ui-smoke, stage1-usability, attachments, home-attachments, pdf-attachments, media-chat, permissions, chat-deletion, single-instance, ask-layout, safe-redirects, offline-mode, sensitive-guard, local-knowledge, navigation-guards, **offline-notice (new)**, test-switch-gate, ipc-sender. `media-chat-live` skipped (needs the internet).
+  - Deliberate-refusal error lines unchanged: chat-deletion 7, ipc-sender 7, local-knowledge 5, media-chat 3, safe-redirects 1.
+- **Open:**
+  - 2.5a probe pass 3 (SearXNG engines rate-limited at the time);
+  - the proposed "answers the question" task (C14 / U2);
+  - Phase 4 for answer quality beyond this.
+- **Status:** built, reviewed and tested; waiting for Sandeep's manual test results and DONE. Nothing committed.
+
+### Pre-DONE questions (Claude, 2026-11-28; no code changes)
+
+#### U2: "How many visitors climbed the Eiffel Tower on 3 March 1923?"
+Taken from the three probe records (scratch `answerprobe/{baseline,after25b,afterfix}.jsonl`).
+- **Cited source:** recorded only as the number the answer used ([1] to [5] = the search results in order).
+- **Not recorded:** source titles and URLs, by design (the probe recorded no page content), and the probe profiles are deleted. So the sources behind each number can't be named now.
+
+| Pass | Run | Label | Why (finalize reason) | Sources cited | Sources that supported a sentence | Invalid citations |
+|---|---|---|---|---|---|---|
+| Baseline (before any 2.5 change) | 1 | Source excerpts | had-invalid-citations | 1, 2, 3, 4, 5 | 1, 4 | 1 |
+| | 2 | Source excerpts | had-invalid-citations | 1, 2, 3, 4, 5 | 1, 2, 4 | 7 |
+| | 3 | **Supported** | passed-checks | 1, 2, 3, 4, 5 | 1, 2 | 0 |
+| After 2.5b | 1 | **Supported** | passed-checks | 1, 2, 3, 4, 5 | 1, 2, 4 | 0 |
+| | 2 | Source excerpts | had-invalid-citations | 1, 2, 3, 4, 5 | 1, 2 | 5 |
+| | 3 | **Supported** | passed-checks | 1, 2, 3 | 1, 2, 3 | 0 |
+| After the 2.5a fixes | 1 | **Supported** | passed-checks | 1, 2, 3, 4, 5 | 1, 2, 3, 4, 5 | 0 |
+| | 2 | **Supported** | passed-checks | 1, 2, 3, 4, 5 | 1, 2, 3, 4, 5 | 0 |
+| | 3 | Not found | search blocked (engines rate-limited; run invalid) | — | — | — |
+
+- **Verdict: a regression in the fallback rate.**
+  - Fallback rate: baseline 2/3, after 2.5b 1/3, after the 2.5a fixes 0/2 valid runs.
+  - My earlier lines ("a pre-existing limit … this fix doesn't change") understated this. U2 was already labelled Supported once at baseline, but it fell back in most runs.
+- **Cause:**
+  - The baseline fallbacks were never a check that U2 is unanswerable. Both came from rule F4 (`had-invalid-citations`): the model cited numbers outside 1–N, partly by copying Wikipedia's inline markers such as [12] from the excerpts.
+  - 2.5b removed those markers from the excerpts, and the invalid citations dropped (7 and 1 → 5 and 0).
+  - The 2.5a prompt line "Use only the numbers 1 to N" removed the rest (0).
+  - Each step was a correct fix, but together they removed an accidental safeguard. No rule checks that the answer addresses the question: U2's sentences are true and sourced, but they're about the Eiffel Tower in general, not 3 March 1923.
+  - With 3 runs per pass, how much each step contributed is suggestive only. The direction is clear.
+- **Not the fix:** reverting 2.5b or the citation prompt line would bring back invalid citations and source clutter for the answerable questions (answerable written answers went from 2/24 to 14/16).
+
+#### PLAN (proposed, awaiting approval): "answers the question" check
+- **Goal:** a question asking about a specific date or number isn't labelled Supported unless the sources contain that date or number.
+- **Rule (in `finalizeSearchAnswerWithMeta`; tightens only, no existing rule loosened):**
+  1. From the question, take its **specific anchors**: years (for example 1923), full dates ("3 March 1923"), and other numbers. Words don't count, to keep false fallbacks low.
+  2. If the question has anchors and **none of the cited sources contain any of them**, fall back to Source excerpts with a new reason, `model-output-misses-question-anchor`.
+  3. If the sources contain the anchors but the kept answer sentences don't, the label is at most **Partly**.
+  4. Questions without anchors are unchanged.
+- **Expected effect:** U2 falls back unless a source really mentions 3 March 1923. None of Q1–Q8 has a date or number anchor, so they're unaffected (checked against the probe list before building).
+- **Tests first:**
+  - unit cases in `tests/search-answer-diagnose.test.js` and the `finalize` tests: an anchor missing from the sources leads to fallback; an anchor in the sources but not in the answer gives Partly; no anchors means no change; a year written as "in 1923" or "1923's" matches;
+  - then the full chain and all Electron suites.
+- **Probe:** the same 10 questions, **1 run per question per pass, with a pause between questions** (see the rate-limit note below). Done when U1 and U2 fall back, and the answerable written count doesn't drop.
+- **Decision needed:** approve the rule (fallback when no source has the anchor; Partly when the answer omits it), and whether it goes in Phase 2.5 or a separate task. **Recommendation:** a separate task after this commit, so Phase 2.5 ships as tested.
+
+#### C3: were the 2 unattributed requests matched to rows in the 2026-11-20 export?
+- **No, not request by request.**
+  - The debug counter (`unattributedRequestsSkipped`) stores only a number, never addresses.
+  - The 2026-11-20 raw export had been deleted before Phase 2.5.
+  - `docs/audits/2026-11-20-sensitive-local.txt` lists hostnames only; 127.0.0.1 is "in receipt but not in capture" because loopback isn't logged.
+  - So no row from the 2026-11-20 export can be shown as a match.
+- **What was matched, by count and mechanism, in a re-run of the same scenario:**
+  - The scenario: address-bar search "ask", the fever question (blocked), and the control "Why is the sky blue?".
+  - Before the fix it exported `unattributedRequestsSkipped = 2`. It had exactly 2 receipted SearXNG requests, and the observer saw both a second time as debug-skips (no webContents, no internal origin).
+  - After the fix, a fresh run gave 0, with the same 2 rows:
+    - `search` | "Search query: ask – SearXNG forwarded it to: brave, duckduck…" | GET `http://127.0.0.1:8080/search?q=ask&format=json&language=en-US&safesear…`
+    - `search` | "Search query: Why is the sky blue? – SearXNG forwarded it to…" | GET `http://127.0.0.1:8080/search?q=Why+is+the+sky+blue%3F&format=json&lang…`
+    - Also in the export: 1 `sensitive` row "blocked (sensitive topic: medical) – nothing sent" and 3 `local-knowledge` catalogue checks; "fever" appears 0 times.
+- **How the fresh run was checked:** receipt export only (`~/sov-audit-raw-2.5/sensitive-after-2.5d.json`, exported 2026-11-28 16:11 UTC). There was no network capture.
+- **So evidence C3 is back to ⚠️,** with a note on how it was checked. The README audit-limits bullet and the guarantees-table limit now say the same.
+- **To return C3 to ✅:** one capture-backed sensitive run (RUNBOOK §2, mitmproxy local capture). Its export must show `unattributedRequestsSkipped = 0`, with no host in the capture that's missing from the receipt. This needs Sandeep's network setup.
+
+#### Note: the probe triggered search-engine rate limits
+- **What happened:** the 2.5a probe sent 10 questions × 3 runs per pass, plus each answer's page fetches, through SearXNG in quick succession.
+  - In pass 3 after the fixes, SearXNG's upstream engines rate-limited or suspended it. Searches came back blocked or empty, so that pass was invalid (2.5a was closed on passes 1–2).
+- **Future probes:**
+  - use fewer runs (1 run per question per pass, or 3 runs only for the questions in doubt);
+  - pause between questions (for example 30–60 s);
+  - before counting a run, check SearXNG's unresponsive or suspended engines and discard runs made while any engine is suspended.
+
+#### Narrow U2 guard (built in Phase 2.5 per Sandeep's 2026-11-28 approval, because this phase caused the regression)
+- **What it is: a narrow guard.**
+  - It covers only questions that name a specific date or number.
+  - General checking that "the answer doesn't address the question" stays a **P2 follow-up** (separate PLAN and approval).
+- **Rule** (`questionAnchorCheck` in `finalizeSearchAnswerWithMeta`, `src/search-utils.js`; only tightens, no existing rule changed):
+  - **Anchors:** `numericAnchors` normalises dates and numbers.
+    - Full dates: "3 March 1923", "March 3, 1923", "1923-03-03", "3rd of March 1923", "Mar. 3, 1923", "1923/03/03".
+    - Month and year ("March 1923").
+    - Plain numbers, including "1,000", "999.5" and ordinals like "3rd".
+    - Digits inside words (H2O, 1920s, 5G) are not anchors.
+    - A question keeps only its most specific form, so "3 March 1923" needs the full date; a source that only says "1923" doesn't count.
+    - A source or answer date also counts as its month and year, so a question about "1923" matches a source that says "3 March 1923".
+    - Number words (one…twenty, first…twentieth) count in sources and answers only.
+  - **No source contains any of the question's anchors** → Source excerpts, reason `model-output-misses-question-anchor`.
+  - **A source contains an anchor, but the answer doesn't state every anchor, or the sources it cites don't contain them** → outcome `checked-ai-answer`, reason `model-output-answer-omits-question-anchor`, and `maxTrust: 'partly-supported'`.
+    - `computeTrustLabel` (`src/answer-trust.js`) lowers Supported to **Partly** when `maxTrust` is set. It never raises a label.
+    - New note text: "Checked AI answer: Generated locally; the answer doesn't state the date or number your question asks about. Check the sources."
+  - **Questions without anchors are unchanged.** That covers Q1–Q8 and U1.
+- **Tests:** `tests/question-anchor-guard.test.js` (in `npm run check`), deterministic, with fixture sources:
+  - normalisation, including impossible dates and digits inside words;
+  - Q1–Q8 and U1 have no anchors;
+  - Q1- and Q8-style answers still pass and stay Supported, even when the answer contains numbers;
+  - U2-style sources without the date give Source excerpts for all three date formats, and the probe mirrors finalize;
+  - a source with only the year still falls back;
+  - sources with the date and an answer without it give Partly;
+  - an answer that states the date but cites only a source without it gives Partly;
+  - an answer that states the date in another format and cites the source that has it stays Supported;
+  - a year-only question matches a full-date source;
+  - the cap doesn't raise Not found.
+  - Writing the tests found one bug, fixed before the run: question dates also yielded month and year, so a year-only source passed.
+
+**U1 in each pass** (scratch probe records; finalize reason in brackets):
+
+| Pass | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| Baseline | Source excerpts (invalid citations) | Source excerpts (insufficient) | **Supported** (checked answer, invalid citations removed) |
+| After 2.5b | Source excerpts (no supported citations) | Source excerpts (insufficient) | Source excerpts (insufficient) |
+| After 2.5a | Source excerpts (insufficient) | Source excerpts (insufficient) | Not found (rate-limited, invalid run) |
+
+- U1 didn't regress: it fell back in 2/3 runs at baseline, 3/3 after 2.5b and 2/2 valid runs after 2.5a.
+
+**Live runs after the guard** (2026-11-29 01:49–01:50 UTC):
+- **Setup:**
+  - 1 run each, with a 60 s pause between them;
+  - a fresh copy of `~/sov-audit-base`, Online, Search the web on, local knowledge off;
+  - scratch driver `answerprobe/driver-live.js`, which reads only what the page shows. It didn't record the answer text.
+- **U1:** **Source excerpts**, citing [1].
+  - Sources: 1 Ada Lovelace (en.wikipedia.org, page), 2 livedhere.world (page), 3 bbc.com (page), 4 sarahudston.co.uk (snippet), 5 Portrait of Ada Lovelace (en.wikipedia.org, snippet).
+- **U2:** **Supported**, citing [1] and [2]; the answer states the date (298 characters).
+  - Sources: 1 **"March 1923 – Wikipedia"** (page), 2 Eiffel Tower – Wikipedia (page), 3 Fréquentation de la tour Eiffel (fr.wikipedia.org, snippet), 4 Statista (snippet), 5 humansofhistory.com (snippet).
+- **Finding:** the guard worked as designed but didn't stop U2.
+  - Search returned the month's events page "March 1923". That page very likely lists "March 3, 1923" (not checked: the answer and page text weren't recorded).
+  - So the answer could state the date and cite a source that contains it, though that source isn't about Eiffel Tower visitors.
+  - The narrow guard checks that the date is present, not that it is near the question's subject.
+  - **The live criterion "U2 falls back" is not met.**
+- **Possible tightening (not built; needs a decision):** the anchor counts only when a question subject term (for example "Eiffel") appears in the same sentence of that source. For the "March 1923" page this would most likely give Partly or Source excerpts.
+  - Its cost: more false Partly labels for sources that give a date and its subject in separate sentences.
+  - The alternative is to accept the narrow guard as is, and leave U2-type cases to the P2 follow-up.
+
+**Test results after the guard:**
+- `npm test` EXIT 0; `git diff --check` clean.
+- **All 23 Electron suites EXIT 0** (logs in `~/sov-electron-runs/25-guard/`).
+  - Error lines match the previous run except for macOS `task_policy_set` notices (chat-deletion +3, local-knowledge −2); these are not test failures.
+  - Side note, not from this phase: most Electron suites leave their temp profile in the OS temp folder (for example 640 `sovereign-chat-store-*`). This is a separate cleanup task; nothing outside the repo was deleted.
+
+**Manual test for U2** (added for Sandeep; **superseded by the tightened guard's list below**):
+1. Online, Search the web on, local knowledge off, new chat.
+2. Ask "How many visitors climbed the Eiffel Tower on 3 March 1923?".
+3. Expect **Source excerpts** or **Partly** (with the note "the answer doesn't state the date or number your question asks about"), never Supported.
+   - **Known exception:** if a source titled "March 1923" is cited, it may still show Supported (see the finding above). Note which sources appear.
+4. Control: ask "Why is the sky blue?". Expect a written, cited answer as before.
+
+**Staging list (24 files; superseded by the final list below):**
+- **Docs:** `README.md`, `docs/HANDOFF.md`, `docs/audits/RUNBOOK.md`, `docs/evidence.md`
+- **Package:** `package.json`
+- **Source:** `src/ai/ai-engine-entry.js`, `src/answer-trust.js`, `src/ask.js`, `src/generated/ai-engine.bundle.js`, `src/main.js`, `src/preload.js`, `src/privacy-attribution.js`, `src/renderer.js`, `src/search-utils.js`, `src/source-reader.js`
+- **New source:** `src/media-preflight-result.js`, `src/offline-notice.html`, `src/offline-notice.js`
+- **Tests:** `tests/electron/offline-notice.test.js`, `tests/media-preflight-result.test.js`, `tests/question-anchor-guard.test.js`, `tests/receipted-fetch-tracker.test.js`, `tests/search-answer-diagnose.test.js`, `tests/source-reader-references.test.js`
+- **Never staged:** raw captures, receipts (`~/sov-audit-raw-2.5/`), `.env`, `mitm-*`, `audit.flow`, `.zim`, scratch probe files.
+
+- **Status (then):** guard built and tested; live U2 still Supported via a month-events page. Sandeep approved the tightening (below).
+
+#### Tightened U2 guard: the date must be near the subject (approved by Sandeep, 2026-11-28)
+- **Rule:**
+  - A source counts as containing the question's date or number only if a **subject word** from the question is in the same sentence, or the sentence just before or after it.
+  - A source with the date but no subject word nearby counts as not having it.
+  - Everything else in the narrow guard is unchanged: no source with it → Source excerpts; the answer or its cited sources without it → at most Partly.
+- **Subject words** (`questionSubjectWords`): the question's content words (`contentTerms`, the existing stopword list), without:
+  - the date or number itself;
+  - question words (how, many, much, what, when, where, which, who, whom, whose, why);
+  - the common verbs and pronouns that `contentTerms` keeps (was, were, did, has, had, have, been, being, will, can, could, would, should, there, their, they, this, that, these, those).
+  - For U2 this gives climbed, eiffel, tower, visitor.
+  - If a question has no subject words (only a date), every date in a source counts, as before.
+- **Code:**
+  - `anchorMatches` returns each anchor with its position in the text;
+  - `anchorSentences` splits a source into sentences, ignoring a full stop inside a date such as "Mar. 3, 1923";
+  - `sourceAnchorsNearSubject` keeps only anchors with a subject word in the sentence before, the same sentence or the one after;
+  - all in `src/search-utils.js`.
+- **New fixture tests** (`tests/question-anchor-guard.test.js`):
+  - subject words for U2, and that common verbs and pronouns aren't subject words;
+  - (a) a "March 1923 events" list with the date but no Eiffel → Source excerpts, for all three date formats;
+  - a subject three sentences away doesn't count;
+  - (b) an Eiffel source with the date and "Eiffel" in the next sentence → passes (Supported); also with the subject in the sentence before;
+  - an abbreviated month in a source ("Mar. 3, 1923") still matches;
+  - the date near the subject but missing from the answer → Partly.
+  - The earlier cases still pass: the three date formats, the Partly cases, and the Q1- and Q8-style answers unchanged.
+- **Found while building:**
+  - The existing answer splitter (`splitSentences`) breaks an answer at "Mar.", so an answer that writes an abbreviated month loses that sentence. It existed before Phase 2.5 and only lowers labels; recorded, not changed.
+  - The live run showed `contentTerms` keeps "was", "were", "did" and similar words. As subject words they would match almost any sentence, so they're now excluded (see above). This was changed after the live runs; it only makes the check stricter, and U2's subject words are the same.
+- **Known limit:** "What happened on 3 March 1923?" has the subject word "happened", so a source about that date that doesn't say "happened" nearby counts as not having it. That question falls back to Source excerpts. Nothing in the probe set is affected.
+
+**Live runs** (2026-11-29 01:59–02:03 UTC; 1 run each, 60 s pauses; a fresh copy of `~/sov-audit-base`, Online, Search the web on, local knowledge off; scratch `answerprobe/driver-live.js`):
+
+| Question | Label | Sources |
+|---|---|---|
+| U1 | **Source excerpts** | 1 Ada Lovelace (en.wikipedia.org, page), 2 livedhere.world (page), 3 bbc.com (page), 4 sarahudston.co.uk (snippet), 5 Portrait of Ada Lovelace (en.wikipedia.org, snippet) |
+| U2 | **Source excerpts** | 1 March 1923 (en.wikipedia.org, page), 2 Eiffel Tower (en.wikipedia.org, page), 3 Fréquentation de la tour Eiffel (fr.wikipedia.org, snippet), 4 Statista (snippet), 5 humansofhistory.com (snippet) |
+| Why is the sky blue? | **Supported** | 1 NASA Space Place, 2 BBC Bitesize, 3 Britannica (page), 4 Scientific American, 5 Mental Floss (snippet) |
+
+- **U2 answer text as shown** (excerpts copied from source 2):
+  > Famous visitors to the tower included the Prince of Wales, Sarah Bernhardt, "Buffalo Bill" Cody (his Wild West show was an attraction at the exposition) and Thomas Edison. Eiffel invited Edison to his private apartment at the top of the tower, where Edison presented him with one of his phonographs, a new invention and one of the many highlights of the exposition. [2] The tower has operated at its maximum capacity of about 7 million visitors per year since 2003. In 2004, the Eiffel Tower began hosting a seasonal ice rink on the first level. [2]
+- **U2 source sentence containing the date** (the only one in any source; source 1, no subject word nearby):
+  > In that the cover dates of weekly magazines are for at least a week ahead (usually for the release date of the next scheduled issue) to avoid the appearance of being out-of-date, the March 3, 1923 issue was actually put on newsstands on February 24.
+  - So no source has the date near the subject, and the guard sends any written answer to Source excerpts.
+  - The model's raw output and the finalize reason weren't recorded. Another fallback rule could have fired first, but the outcome would be the same.
+- **"Why is the sky blue?" answer as shown** (Supported, a control: no anchor, so the guard doesn't apply):
+  > The sky appears blue because of the way light interacts with the gases and particles in the atmosphere. [1] The sky appears blue because of the scattering of light by the tiny molecules of air in the atmosphere. [2] The sky appears blue because of the absorption and scattering of light by the gases and particles in the atmosphere. [3] The sky appears blue because of the interaction between light and the gases and particles in the atmosphere. [4]
+  - The four sentences are near-duplicates. That's a quality limit of the 1B model, not this guard.
+- **U1 answer as shown:** two Ada Lovelace excerpts from source 1 (biography, not the front door). No anchor, so the guard doesn't apply.
+- **Result:** in this live run, U1 and U2 both fell back and the control was answered. One run each, so this is an example, not a rate.
+
+**P2 follow-ups (separate tasks, each with its own PLAN and approval):**
+1. **General "the answer doesn't address the question" check.** The narrow guard covers only questions that name a date or number. U1-type questions (no anchor) and Supported answers that cite on-topic sources without answering are still possible (evidence C14).
+2. **Leftover temp profiles from the Electron suites.**
+   - Most suites leave their `mkdtemp` profile in the OS temp folder (`/var/folders/.../T/`), for example 640 `sovereign-chat-store-*`, 68 `sovereign-sensitive-regression-*` and 11 `sovereign-offline-notice-*`.
+   - Nothing was deleted. The fix is a cleanup step in each suite.
+
+**Test results after the tightening (final code):**
+- `npm test` EXIT 0; `git diff --check` EXIT 0.
+- **All 23 Electron suites EXIT 0** on the final code (logs in `~/sov-electron-runs/25-guard3/`): model-chat, auto-setup-shutdown, generation-shutdown, downloads, browser-features, ui-smoke, stage1-usability, attachments, home-attachments, pdf-attachments, media-chat, permissions, chat-deletion, single-instance, ask-layout, safe-redirects, offline-mode, sensitive-guard, local-knowledge, navigation-guards, offline-notice, test-switch-gate, ipc-sender.
+  - `media-chat-live` skipped (needs the internet).
+  - Error lines other than macOS `task_policy_set` notices are the same as the previous run: chat-deletion 5, ipc-sender 7, local-knowledge 8, media-chat 3, safe-redirects 1.
+
+**Manual tests for Sandeep (Phase 2.5, final list):**
+1. **2.5a:** Ask AI, Search the web on, local knowledge off. Ask questions 1 ("Why is the sky blue?") and 6 ("What is photosynthesis?") → written, cited answers. U1 ("What colour was the front door of Ada Lovelace's childhood home?") → excerpts or Not found.
+2. **2.5b:** Offline, local knowledge on, "What is a solar eclipse?". If excerpts appear, no "^ …", "Retrieved …" or "Archived from the original" lines.
+3. **2.5c:** Offline, type `example.com` → a message in the tab with a Go Online button → click it → the confirmation bar appears. Cancel → still Offline. Click again → Continue → toolbar shows Online and the page opens.
+4. **2.5d:** ask for images in Ask → no error dialog, as before. The "Search web for images" consent button appears only when Search the web is off; with it on, ticking the box is the consent (same as `main`). Export the receipt after one web search → `debug.unattributedRequestsSkipped` reads 0.
+5. **U2 guard:** Online, Search the web on, local knowledge off, new chat. Ask "How many visitors climbed the Eiffel Tower on 3 March 1923?". Expect **Source excerpts** or **Partly** (with the note "the answer doesn't state the date or number your question asks about"), **never Supported**. If it shows Supported, note the sources and stop.
+6. **U2 control:** "Why is the sky blue?" → a written, cited answer as before.
+
+**Final staging list (24 files; only after Sandeep's DONE):**
+- **Docs:** `README.md`, `docs/HANDOFF.md`, `docs/audits/RUNBOOK.md`, `docs/evidence.md`
+- **Package:** `package.json`
+- **Source:** `src/ai/ai-engine-entry.js`, `src/answer-trust.js`, `src/ask.js`, `src/generated/ai-engine.bundle.js`, `src/main.js`, `src/preload.js`, `src/privacy-attribution.js`, `src/renderer.js`, `src/search-utils.js`, `src/source-reader.js`
+- **New source:** `src/media-preflight-result.js`, `src/offline-notice.html`, `src/offline-notice.js`
+- **Tests:** `tests/electron/offline-notice.test.js`, `tests/media-preflight-result.test.js`, `tests/question-anchor-guard.test.js`, `tests/receipted-fetch-tracker.test.js`, `tests/search-answer-diagnose.test.js`, `tests/source-reader-references.test.js`
+- **Never staged:** raw captures, receipts (`~/sov-audit-raw-2.5/`), `.env`, `mitm-*`, `audit.flow`, `.zim`, scratch probe files.
+
+- **Status:** DONE (Sandeep, 2026-12-03). The 24 files above are staged by Claude; Sandeep commits and pushes.
+
+### Manual test run (Claude, automated, 2026-12-03; for Sandeep's review, not DONE)
+- **Setup:** scratch driver outside the repo (`~/sov-plans/manual-2.5/`, playwright-core 1.65.1 approved by Sandeep, installed there only). Fresh copy of `~/sov-audit-base` per run, deleted afterwards. No test switches (app started from the repo root, so the gate is closed). The driver answered only the receipt Save dialog; other native dialogs were recorded (0 seen). Screenshots in `~/sov-plans/manual-2.5/` (run 4) and `~/sov-plans/manual-2.5/followup/`.
+- **Results (run 4 unless noted):**
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Start Offline: no notice under the toolbar | PASS |
+| 2 | example.com Offline: in-tab notice, address as plain text, Go Online, tab title "Offline" | PASS |
+| 3 | Go Online → Cancel: still Offline | PASS |
+| 4 | Go Online → Continue: Online, example.com loads | PASS |
+| 5 | example.org → example.net → Back: address bar shows example.org | PASS |
+| 6 | Toolbar to Online with a notice open; Go Online loads with no bar | PASS |
+| 7 | Offline, local knowledge: no excerpt line starts with "^", "Retrieved", "Archived from the original" | PASS (follow-up run: answer fell back to Source excerpts; 0 bad lines in the excerpts and in all 5 source passages. Run 4 had written a Supported answer, so it didn't exercise excerpts.) |
+| 8 | Photosynthesis: written answer with [n] | PASS in run 4 (Supported, [1]–[4]); Source excerpts in run 3 |
+| 9 | Ada Lovelace door: Source excerpts or Not found | PASS (Source excerpts, runs 3 and 4) |
+| 10 | Eiffel Tower 3 March 1923: not Supported | PASS (Source excerpts, runs 3 and 4) |
+| 11 | Sky blue: written, cited answer | Known model variability: Supported in run 3, Source excerpts in run 4 |
+| 12 | Red pandas images: thumbnails, no error dialog | Thumbnails 5/5, 0 dialogs. See the consent-button note below. |
+| 13 | Receipt export: `debug.unattributedRequestsSkipped` = 0 | PASS (Sandeep, 2026-12-03); export in `~/sov-audit-raw-2.5/` |
+
+- **Test 11 / written answers (known model variability):** across runs 3 and 4, the two answerable web questions (8 and 11) got a written, cited answer in **2 of 4** attempts. Run 3: 8 Source excerpts, 11 Supported. Run 4: 8 Supported, 11 Source excerpts. Search was not rate-limited. README and `docs/evidence.md` make no claim that written answers are reliable (C14, C16 "Not claimed"; README "Answer accuracy: not yet measured").
+- **Test 12, consent button:** with Search the web ticked, images load directly on **both `main` (9da0458, temporary worktree, since removed) and this branch**. "Search web for images" is offered only when web search is off: `src/ask.js` `answerQuestion` sets `useMedia` (line 2734); the `!useWeb` branch adds the `search-media` action (2846–2850); with web on it calls `streamMediaAnswer` directly (2854); the button text comes from `renderMessage` (896–900). Phase 2.5 didn't change this path (its `ask.js` changes are the web-answer token cap and the 2.5d preflight result handling; `src/media-intent.js` is unchanged). No fix proposed. The "Search web for images" consent button appears only when Search the web is off; with it on, ticking the box is the consent (same as `main`).
+- **Status:** Sandeep reviewed the manual results; Phase 2.5 DONE (Sandeep, 2026-12-03).

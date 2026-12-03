@@ -23003,17 +23003,20 @@ ${officialHermes2FunctionCallSchema} For each function call return a json object
       loadedModelId = target;
     }
   }
-  async function summarize(messages, onChunk) {
+  var DEFAULT_MAX_TOKENS = 420;
+  async function summarize(messages, onChunk, options = {}) {
     if (!engine || !loaded) {
       throw new Error("The local model is not loaded yet.");
     }
+    const requested = Number(options?.maxTokens);
+    const maxTokens = Number.isInteger(requested) && requested > 0 && requested <= DEFAULT_MAX_TOKENS ? requested : DEFAULT_MAX_TOKENS;
     await engine.resetChat();
     const chunks = await engine.chat.completions.create({
       messages,
       stream: true,
       temperature: 0.1,
       top_p: 0.9,
-      max_tokens: 420
+      max_tokens: maxTokens
     });
     for await (const chunk of chunks) {
       const content = chunk.choices?.[0]?.delta?.content || "";

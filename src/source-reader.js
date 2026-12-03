@@ -186,6 +186,50 @@ function extractTitle(html) {
   return normalizeText(decodeHtmlEntities(title?.[1] || '')).slice(0, 240);
 }
 
+// Phase 2.5b: MediaWiki (Wikipedia, Kiwix) reference lists and inline reference markers.
+// Matched by whole class token, removing the element with its nested content.
+const REFERENCE_CLASS_TOKENS = new Set(['references', 'reflist', 'mw-references-wrap', 'mw-cite-backlink', 'reference']);
+
+function removeReferenceElements(html) {
+  const openTag = /<(ol|ul|div|span|sup|section)\b[^>]*\bclass\s*=\s*["']([^"']*)["'][^>]*>/gi;
+  let output = String(html || '');
+  let searchFrom = 0;
+  // One pass; each removal resumes where the element started, so every matching element goes
+  // (long articles have hundreds of inline markers) and the loop always ends (output shrinks).
+  for (;;) {
+    openTag.lastIndex = searchFrom;
+    let match = openTag.exec(output);
+    while (match && !match[2].split(/\s+/).some(token => REFERENCE_CLASS_TOKENS.has(token.toLowerCase()))) {
+      match = openTag.exec(output);
+    }
+    if (!match) break;
+    const tagName = match[1].toLowerCase();
+    const tagPattern = new RegExp(`<\\/?${tagName}\\b[^>]*>`, 'gi');
+    tagPattern.lastIndex = match.index + match[0].length;
+    let depth = 1;
+    let end = -1;
+    let tag;
+    while ((tag = tagPattern.exec(output)) !== null) {
+      depth += tag[0].startsWith('</') ? -1 : 1;
+      if (depth === 0) { end = tag.index + tag[0].length; break; }
+    }
+    // No closing tag (malformed page): drop only the opening tag, never the rest of the page.
+    if (end < 0) end = match.index + match[0].length;
+    output = `${output.slice(0, match.index)} ${output.slice(end)}`;
+    searchFrom = match.index;
+  }
+  return output;
+}
+
+// Leftover reference-list lines (anchored, so ordinary sentences are kept).
+function isReferenceLine(line) {
+  const text = String(line || '').replace(/^-\s*/, '').trim();
+  return /^[\^↑]/.test(text) ||
+    /^Retrieved\s+(?:on\s+)?(?:\d{1,2}\s+[A-Z][a-z]+\s+\d{4}|[A-Z][a-z]+\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2})\b/.test(text) ||
+    /\bArchived from the original\b/i.test(text) ||
+    /^(?:ISBN|ISSN|OCLC|PMID|PMC|doi:|Bibcode)\b/i.test(text);
+}
+
 function isBoilerplateLine(line) {
   return /\b(advertisement|all rights reserved|cookie|cookies|follow us|log in|newsletter|privacy policy|recommended|related articles|share this|sign in|sign up|sponsored|subscribe|terms of use)\b/i.test(line);
 }
@@ -198,7 +242,7 @@ function htmlToText(html) {
     .replace(/<[^>]+>/g, ' '))
     .split(/\n+/)
     .map(line => line.replace(/[ \t]+/g, ' ').trim())
-    .filter(line => line.length >= 2 && !isBoilerplateLine(line))
+    .filter(line => line.length >= 2 && !isBoilerplateLine(line) && !isReferenceLine(line))
     .join('\n\n')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
@@ -236,6 +280,7 @@ function extractReadableText(html, { truncated = false } = {}) {
     'aside'
   ]);
   selected = removeNoisyElements(selected);
+  selected = removeReferenceElements(selected);
 
   const text = htmlToText(selected);
   const partial = truncated || text.length > MAX_EXTRACTED_TEXT_CHARS;
