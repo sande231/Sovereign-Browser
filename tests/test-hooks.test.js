@@ -14,6 +14,16 @@ assert.equal(testHook('SOVEREIGN_CHAT_DELETE_TEST_ANSWER', { isPackaged: true, e
 // Unknown packaging state counts as packaged.
 assert.equal(testHook('SOVEREIGN_TEST_LEGACY_REMOVE', { env }), '');
 
+// Phase 3b switches: honoured only for a suite in tests/electron, never under npm start or packaged.
+for (const name of ['SOVEREIGN_TEST_IMAGE_MANIFEST', 'SOVEREIGN_TEST_FREE_BYTES']) {
+  const appRootHere = require('node:path').resolve(__dirname, '..');
+  const suite = require('node:path').join(appRootHere, 'tests/electron/x.test.js');
+  assert.equal(testHook(name, { isPackaged: false, entry: suite, appRoot: appRootHere, env: { [name]: 'v' } }), 'v', name);
+  assert.equal(testHook(name, { isPackaged: true, entry: suite, appRoot: appRootHere, env: { [name]: 'v' } }), '', name);
+  assert.equal(testHook(name, { isPackaged: false, appPath: appRootHere, appRoot: appRootHere, env: { [name]: 'v' } }), '', name);
+  assert.equal(testHook(name, { isPackaged: false, env: { [name]: 'v' } }), '', name);
+}
+
 console.log('test-hooks tests passed');
 
 for (const name of ['SOVEREIGN_AUDIT_PROXY', 'SOVEREIGN_TEST_NETWORK_MODE', 'SOVEREIGN_TEST_OFFLINE_LAYERS']) {
@@ -24,7 +34,7 @@ for (const name of ['SOVEREIGN_AUDIT_PROXY', 'SOVEREIGN_TEST_NETWORK_MODE', 'SOV
 const path = require('node:path');
 const fs = require('node:fs');
 const appRoot = path.resolve(__dirname, '..');
-const names = ['SOVEREIGN_TEST_DNS', 'SOVEREIGN_TEST_CA_FILE', 'SOVEREIGN_TEST_NETWORK_MODE', 'SOVEREIGN_TEST_OFFLINE_LAYERS', 'SOVEREIGN_CHAT_DELETE_TEST_ANSWER', 'SOVEREIGN_TEST_LEGACY_REMOVE', 'SOVEREIGN_PERMISSION_TEST_ANSWER', 'SOVEREIGN_MEDIA_TEST_FIXTURES', 'SOVEREIGN_TEST_DOWNLOAD_DIR', 'SOVEREIGN_TEST_SAVE_DIALOG_DIR', 'SOVEREIGN_TEST_CONTEXT_MENU_ACTION'];
+const names = ['SOVEREIGN_TEST_DNS', 'SOVEREIGN_TEST_CA_FILE', 'SOVEREIGN_TEST_NETWORK_MODE', 'SOVEREIGN_TEST_OFFLINE_LAYERS', 'SOVEREIGN_CHAT_DELETE_TEST_ANSWER', 'SOVEREIGN_TEST_LEGACY_REMOVE', 'SOVEREIGN_PERMISSION_TEST_ANSWER', 'SOVEREIGN_MEDIA_TEST_FIXTURES', 'SOVEREIGN_TEST_DOWNLOAD_DIR', 'SOVEREIGN_TEST_SAVE_DIALOG_DIR', 'SOVEREIGN_TEST_CONTEXT_MENU_ACTION', 'SOVEREIGN_TEST_IMAGE_MANIFEST', 'SOVEREIGN_TEST_FREE_BYTES'];
 assert.deepEqual([...TEST_SWITCHES].sort(), [...names].sort());
 for (const entry of ['src/main.js', 'tests/electron-evil/x.js', 'tests/electron/../../src/main.js', '../outside/x.js', undefined, 'tests/electron/x.test.js']) {
   const resolved = entry === undefined ? undefined : path.resolve(appRoot, entry);

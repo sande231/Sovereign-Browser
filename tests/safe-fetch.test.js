@@ -81,6 +81,21 @@ async function main() {
   assert.match(sources.sources[0].evidenceText, /web pages move between addresses/);
   assert.equal(sources.sources[0].fetchedUrl, 'https://public2.test/final');
   assert.equal(sourceHops.length, 2);
+  // accept-encoding: existing callers (no value) are unchanged; a caller may narrow it only to identity.
+  const sentHeaders = async headers => {
+    let seen;
+    await safeFetch('http://public.test/', { resolve, headers, transport: async request => { seen = request.headers; return ok(); } });
+    return seen;
+  };
+  assert.equal((await sentHeaders(undefined))['accept-encoding'], 'gzip, deflate, br');
+  assert.equal((await sentHeaders({ range: 'bytes=5-' }))['accept-encoding'], 'gzip, deflate, br');
+  assert.equal((await sentHeaders({ range: 'bytes=5-' })).range, 'bytes=5-');
+  assert.equal((await sentHeaders({ 'Accept-Encoding': 'identity' }))['accept-encoding'], 'identity');
+  assert.equal((await sentHeaders({ 'accept-encoding': ' Identity ' }))['accept-encoding'], 'identity');
+  for (const other of ['gzip', 'br', '*', 'compress', 'identity, gzip', 'x-evil']) {
+    assert.equal((await sentHeaders({ 'accept-encoding': other }))['accept-encoding'], 'gzip, deflate, br', other);
+  }
+  assert.equal((await sentHeaders({ cookie: 'a=b', 'accept-encoding': 'identity' })).cookie, undefined);
   console.log('safe-fetch unit tests passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

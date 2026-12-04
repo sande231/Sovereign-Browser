@@ -63,6 +63,8 @@ if (!IS_TEST_RUN) {
 const dns = require('node:dns').promises;
 const { isIP } = require('node:net');
 const { safeFetch, checkHopUrl, resolvePublicAddresses } = require('./safe-fetch');
+const imageModelDownload = require('./image-model-download');
+const { IMAGE_MODEL, validateManifest: validateImageModelManifest, requiredFreeBytes: imageModelRequiredFreeBytes } = require('./image-model-manifest');
 const {
   MAX_ALLOWLIST,
   OFFLINE_MESSAGE,
@@ -1043,6 +1045,173 @@ function cancelModelSetup(reason = 'AI model setup canceled.') {
     canRetry: true
   });
   return modelSetupSnapshot();
+}
+
+// Phase 3b: image model download. Click-only (Settings), pinned to one Hugging Face commit,
+// SHA-256 verified, receipted per request, never while Offline. Nothing here runs at launch
+// except reading local files.
+const IMAGE_MODEL_OFFLINE_MESSAGE = 'Image model download paused: Offline mode is on.';
+let imageModelManifestCache = null;
+let imageModelJob = null;
+let imageModelState = { status: 'absent', message: '', error: false, downloadedBytes: 0, currentFile: '' };
+let imageModelLastBroadcast = 0;
+
+function activeImageModelManifest() {
+  if (imageModelManifestCache) return imageModelManifestCache;
+  const fixture = hook('SOVEREIGN_TEST_IMAGE_MANIFEST');
+  imageModelManifestCache = fixture
+    ? validateImageModelManifest(JSON.parse(fs.readFileSync(fixture, 'utf8')), { allowTestHost: true })
+    : IMAGE_MODEL;
+  return imageModelManifestCache;
+}
+
+function imageModelRootDir() {
+  return path.join(app.getPath('userData'), 'image-models');
+}
+
+async function imageModelFreeBytes() {
+  const fake = hook('SOVEREIGN_TEST_FREE_BYTES');
+  if (fake) return Number(fake);
+  const stats = await fs.promises.statfs(app.getPath('userData'));
+  return stats.bavail * stats.bsize;
+}
+
+function imageModelSnapshot() {
+  const manifest = activeImageModelManifest();
+  return {
+    ...imageModelState,
+    name: manifest.name || 'SD-Turbo (ONNX, fp16)',
+    repo: manifest.repo,
+    revision: manifest.revision,
+    fileCount: manifest.files.length,
+    totalBytes: manifest.files.reduce((sum, file) => sum + file.bytes, 0),
+    offline: networkMode.isOffline(),
+    running: Boolean(imageModelJob)
+  };
+}
+
+function broadcastImageModelState() {
+  imageModelLastBroadcast = Date.now();
+  const snapshot = imageModelSnapshot();
+  for (const state of windows.values()) {
+    for (const tab of state.tabs.values()) {
+      if (tab.kind === 'settings' && !tab.view.webContents.isDestroyed()) tab.view.webContents.send('image-model:state', snapshot);
+    }
+  }
+  return snapshot;
+}
+
+// Reads local files only. `patch` sets the message shown on the card.
+async function refreshImageModelState(patch = {}) {
+  const manifest = activeImageModelManifest();
+  const info = await imageModelDownload.inspect({ rootDir: imageModelRootDir(), manifest });
+  const freeBytes = await imageModelFreeBytes().catch(() => null);
+  const onDiskBytes = info.doneBytes + info.partBytes;
+  imageModelState = {
+    ...imageModelState,
+    status: imageModelJob ? 'downloading' : info.complete ? 'ready' : onDiskBytes > 0 ? 'partial' : 'absent',
+    downloadedBytes: onDiskBytes,
+    onDisk: info.anyOnDisk,
+    freeBytes,
+    requiredBytes: imageModelRequiredFreeBytes(info.remainingBytes),
+    ...patch
+  };
+  if (!imageModelJob) imageModelState.currentFile = '';
+  return broadcastImageModelState();
+}
+
+function imageModelErrorMessage(error) {
+  if (error instanceof imageModelDownload.ImageModelError) return error.message;
+  if (error?.name === 'AbortError') return 'Download stopped. Click Resume download.';
+  return `Download failed: ${error?.message || String(error)}. Click Resume download.`;
+}
+
+// Set synchronously, so a double click can't start two downloads while the checks below await.
+let imageModelStarting = false;
+
+async function startImageModelDownload() {
+  if (imageModelJob || imageModelStarting) return imageModelSnapshot();
+  imageModelStarting = true;
+  try {
+    return await startImageModelDownloadChecked();
+  } finally {
+    imageModelStarting = false;
+  }
+}
+
+async function startImageModelDownloadChecked() {
+  const manifest = activeImageModelManifest();
+  const rootDir = imageModelRootDir();
+  // Refusals happen before any request, so they create no receipt.
+  if (networkMode.isOffline()) return refreshImageModelState({ message: IMAGE_MODEL_OFFLINE_MESSAGE, error: true });
+  const info = await imageModelDownload.inspect({ rootDir, manifest });
+  if (info.complete) return refreshImageModelState({ message: `Ready: ${manifest.files.length} files verified (SHA-256).`, error: false });
+  const need = imageModelRequiredFreeBytes(info.remainingBytes);
+  const free = Number(await imageModelFreeBytes());
+  if (!(free >= need)) {
+    return refreshImageModelState({ message: `Not enough disk space: needs ${(need / 1e9).toFixed(1)} GB free, ${(free / 1e9).toFixed(1)} GB free.`, error: true });
+  }
+
+  const receipt = privacyReceipts.createReceipt({ type: 'image-model-setup', label: 'Image model download', query: '' });
+  const controller = new AbortController();
+  const job = { controller, receiptId: receipt.id, promise: null };
+  imageModelJob = job;
+  imageModelState = { ...imageModelState, status: 'downloading', message: 'Starting download…', error: false };
+  broadcastImageModelState();
+  job.promise = imageModelDownload.downloadModel({
+    rootDir, manifest,
+    fetchFile: (url, options) => gatedSafeFetch(url, options).then(result => result.response),
+    freeBytes: imageModelFreeBytes,
+    isOffline: () => networkMode.isOffline(),
+    signal: controller.signal,
+    onRow: row => privacyReceipts.addEntry(receipt.id, row),
+    onProgress: progress => {
+      const total = progress.totalBytes;
+      const done = progress.phase === 'verified' ? progress.doneBytes : progress.doneBytes + (progress.fileBytes || 0);
+      imageModelState = {
+        ...imageModelState,
+        downloadedBytes: done,
+        currentFile: progress.path,
+        message: progress.phase === 'checking-part'
+          ? `Checking the downloaded part of ${progress.path}…`
+          : progress.phase === 'checking-file' ? `Checking ${progress.path}…`
+          : `Downloading ${progress.path}: ${Math.floor(done / 1e6)} MB of ${(total / 1e9).toFixed(2)} GB`
+      };
+      if (Date.now() - imageModelLastBroadcast > 250 || progress.phase !== 'downloading') broadcastImageModelState();
+    }
+  }).then(
+    () => ({ message: `Ready: ${manifest.files.length} files verified (SHA-256).`, error: false }),
+    error => ({ message: imageModelErrorMessage(error), error: error?.code !== 'canceled' })
+  ).then(async patch => {
+    // Clear the job and set the stop message in one step, so a state request in between never
+    // sees a stopped download with the old "Downloading…" text.
+    if (imageModelJob === job) {
+      imageModelJob = null;
+      imageModelState = { ...imageModelState, ...patch, currentFile: '' };
+    }
+    await refreshImageModelState(patch).catch(() => {});
+  });
+  return imageModelSnapshot();
+}
+
+function cancelImageModelDownload(reason = new imageModelDownload.ImageModelError('canceled', 'Paused. Click Resume download to continue.')) {
+  if (imageModelJob) imageModelJob.controller.abort(reason);
+  return imageModelSnapshot();
+}
+
+async function deleteImageModel() {
+  const job = imageModelJob;
+  if (job) { job.controller.abort(new imageModelDownload.ImageModelError('canceled', 'Image model deleted.')); await job.promise; }
+  await imageModelDownload.deleteModel({ rootDir: imageModelRootDir(), manifest: activeImageModelManifest() });
+  return refreshImageModelState({ message: 'Image model deleted.', error: false });
+}
+
+function imageModelLicenceTexts() {
+  const dir = path.join(__dirname, 'licenses', 'sd-turbo');
+  return {
+    licence: fs.readFileSync(path.join(dir, 'LICENSE.md'), 'utf8'),
+    notice: fs.readFileSync(path.join(dir, 'NOTICE.txt'), 'utf8')
+  };
 }
 
 function assignPrivacyReceiptToSender(sender, receiptId) {
@@ -4609,6 +4778,7 @@ async function setNetworkMode(next, { choice = true, requireConfirm = false, con
       reloadWebTabsForOffline();
       // A check that later starts downloading is caught in the worker-state handler.
       if (modelSetupState.status === 'downloading') cancelModelSetup(MODEL_OFFLINE_PAUSED_MESSAGE);
+      cancelImageModelDownload(new imageModelDownload.ImageModelError('offline', IMAGE_MODEL_OFFLINE_MESSAGE));
       pauseDownloadsForOffline();
     } else {
       for (const id of offlinePausedDownloads) {
@@ -4821,6 +4991,8 @@ app.whenReady().then(async () => {
   app.setName('Sovereign');
   setupPermissionHandling(session.defaultSession);
   loadPreferences();
+  // Phase 3b: local only; removes image-model folders left for other revisions.
+  Promise.resolve().then(() => imageModelDownload.removeOtherRevisions({ rootDir: imageModelRootDir(), manifest: activeImageModelManifest() })).catch(() => {});
   await setupAuditProxyForSession(session.defaultSession);
   privacyReceipts.setOffline(networkMode.isOffline());
   applyHostResolverMode();
@@ -5173,6 +5345,13 @@ handleTrusted('privacy:export-receipts', {}, async event => {
 handleTrusted('model-setup:get-state', {}, () => modelSetupSnapshot());
 
 handleTrusted('model-setup:start', {}, () => ensureModelSetupService({ forceStart: true }));
+
+// Phase 3b: image model card in Settings. Start only from the Settings tab (a click).
+handleTrusted('image-model:get-state', { tabKinds: ['settings'] }, () => refreshImageModelState());
+handleTrusted('image-model:start', { tabKinds: ['settings'] }, () => startImageModelDownload());
+handleTrusted('image-model:cancel', { tabKinds: ['settings'] }, () => cancelImageModelDownload());
+handleTrusted('image-model:delete', { tabKinds: ['settings'] }, () => deleteImageModel());
+handleTrusted('image-model:get-licence', { tabKinds: ['settings'] }, () => imageModelLicenceTexts());
 
 handleTrusted('model-setup:cancel', {}, () => cancelModelSetup());
 

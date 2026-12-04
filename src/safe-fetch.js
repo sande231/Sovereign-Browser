@@ -110,7 +110,10 @@ async function safeFetch(url, { method = 'GET', headers = {}, signal, timeoutMs 
       };
       const requestHeaders = new Headers(headers);
       requestHeaders.delete('cookie');
-      requestHeaders.set('accept-encoding', 'gzip, deflate, br');
+      // A caller may only narrow this to "identity" (Phase 3b: model files must arrive uncompressed
+      // so their size and SHA-256 can be checked). Any other value is ignored; the default stays.
+      const identity = String(requestHeaders.get('accept-encoding') || '').trim().toLowerCase() === 'identity';
+      requestHeaders.set('accept-encoding', identity ? 'identity' : 'gzip, deflate, br');
       onHop?.({ url: current, host: parsed.host, index: hop, fromHost: previousUrl ? new URL(previousUrl).host : '' });
       chain.push(current);
       const result = await abortable(() => transport({ url: current, method, headers: Object.fromEntries(requestHeaders), lookup, ca, signal: controller.signal }), controller.signal);

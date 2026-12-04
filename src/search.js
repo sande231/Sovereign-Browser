@@ -96,7 +96,8 @@ function renderPrivacyReceipt(receipt) {
   for (const entry of entries) {
     const row = document.createElement('tr');
     const category = document.createElement('td');
-    category.textContent = entry.category || 'other';
+    // Phase 3b (B2): SHA-256 checks run on this device; they are not network requests.
+    category.textContent = entry.category === 'local-check' ? 'Checked on this device (no network)' : (entry.category || 'other');
     const host = document.createElement('td');
     host.textContent = entry.host || 'unknown';
     const sent = document.createElement('td');

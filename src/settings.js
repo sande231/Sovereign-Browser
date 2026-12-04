@@ -421,3 +421,65 @@ document.querySelector('#knowledge-check').addEventListener('click', async () =>
   for (const book of status.books || []) { const item = document.createElement('li'); item.textContent = `${book.title} — full-text index: ${book.fullTextIndex ? 'yes' : 'no'}`; list.append(item); }
 });
 document.querySelector('#knowledge-guide').addEventListener('click', event => { event.preventDefault(); window.sovereign.newTab(event.currentTarget.href); });
+
+// Phase 3b: image model card. Download starts only from the button; licence and notice are the
+// files bundled with the app; the Acceptable Use Policy address is text, not a link.
+const imageModelSummary = document.querySelector('#image-model-summary');
+const imageModelStatus = document.querySelector('#image-model-status');
+const imageModelDownload = document.querySelector('#image-model-download');
+const imageModelCancel = document.querySelector('#image-model-cancel');
+const imageModelDelete = document.querySelector('#image-model-delete');
+const gb = bytes => `${(Number(bytes) / 1e9).toFixed(bytes >= 10e9 ? 0 : bytes >= 1e9 ? 1 : 2)} GB`;
+
+function renderImageModel(state = {}) {
+  const parts = [`Image model: ${state.name || 'SD-Turbo (ONNX, fp16)'}, ${(Number(state.totalBytes || 0) / 1e9).toFixed(2)} GB.`];
+  if (Number.isFinite(state.freeBytes)) parts.push(`Free on this Mac: ${gb(state.freeBytes)}.`);
+  if (state.status !== 'ready' && Number.isFinite(state.requiredBytes)) parts.push(`Needs: ${gb(state.requiredBytes)}.`);
+  imageModelSummary.textContent = parts.join(' ');
+  const fallback = state.status === 'ready' ? `Ready: ${state.fileCount} files verified (SHA-256).`
+    : state.status === 'partial' ? `Paused: ${gb(state.downloadedBytes)} of ${gb(state.totalBytes)} downloaded.` : '';
+  imageModelStatus.textContent = state.message || fallback;
+  imageModelStatus.classList.toggle('error', Boolean(state.error));
+  const running = state.status === 'downloading';
+  imageModelDownload.hidden = running || state.status === 'ready';
+  imageModelDownload.textContent = state.status === 'partial' ? 'Resume download' : 'Accept licence and download';
+  imageModelCancel.hidden = !running;
+  imageModelDelete.hidden = running || !state.onDisk;
+}
+
+async function imageModelAction(action) {
+  try { renderImageModel(await window.sovereign.imageModel[action]()); }
+  catch (error) { imageModelStatus.textContent = error.message; imageModelStatus.classList.add('error'); }
+}
+
+imageModelDownload.addEventListener('click', () => imageModelAction('start'));
+imageModelCancel.addEventListener('click', () => imageModelAction('cancel'));
+imageModelDelete.addEventListener('click', () => imageModelAction('delete'));
+window.sovereign.imageModel.onState(renderImageModel);
+window.sovereign.imageModel.getState().then(renderImageModel).catch(() => {});
+
+let imageModelTexts = null;
+for (const [buttonId, targetId, key, showLabel, hideLabel] of [
+  ['#image-model-show-licence', '#image-model-licence', 'licence', 'Show licence', 'Hide licence'],
+  ['#image-model-show-notice', '#image-model-notice', 'notice', 'Show notice', 'Hide notice']
+]) {
+  const button = document.querySelector(buttonId);
+  const target = document.querySelector(targetId);
+  button.addEventListener('click', async () => {
+    if (!target.hidden) { target.hidden = true; button.textContent = showLabel; button.setAttribute('aria-expanded', 'false'); return; }
+    try {
+      imageModelTexts ||= await window.sovereign.imageModel.getLicence();
+      target.textContent = imageModelTexts[key];
+      target.hidden = false;
+      button.textContent = hideLabel;
+      button.setAttribute('aria-expanded', 'true');
+    } catch (error) { setStatus(error.message, true); }
+  });
+}
+
+const imageModelAup = document.querySelector('#image-model-aup');
+imageModelAup.addEventListener('focus', () => imageModelAup.select());
+document.querySelector('#image-model-copy-aup').addEventListener('click', async () => {
+  try { await window.sovereign.copyText(imageModelAup.value); setStatus('Acceptable Use Policy address copied.'); }
+  catch { imageModelAup.select(); }
+});

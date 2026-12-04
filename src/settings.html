@@ -126,6 +126,29 @@
         <p class="settings-help">Observed bottleneck so far: the small local model sometimes ignores citation instructions or emits invalid citation numbers. Sovereign validates the output and falls back to source excerpts when needed. A later model upgrade should be evaluated with measured citation reliability, latency, and memory use before changing models.</p>
       </section>
 
+      <section class="settings-section" aria-label="Image model" id="image-model-section">
+        <h2>Image Model</h2>
+        <p class="settings-help" id="image-model-summary">Image model: SD-Turbo (ONNX, fp16), 2.52 GB.</p>
+        <p class="settings-help"><strong>Powered by Stability AI.</strong> Used under the Stability AI Community License for research and non-commercial purposes.</p>
+        <div class="settings-inline-actions">
+          <button class="secondary-action" id="image-model-show-licence" type="button" aria-expanded="false" aria-controls="image-model-licence">Show licence</button>
+          <button class="secondary-action" id="image-model-show-notice" type="button" aria-expanded="false" aria-controls="image-model-notice">Show notice</button>
+        </div>
+        <pre class="image-model-text" id="image-model-licence" tabindex="0" aria-label="Stability AI Community License" hidden></pre>
+        <pre class="image-model-text" id="image-model-notice" tabindex="0" aria-label="Notice" hidden></pre>
+        <div class="settings-inline-actions image-model-aup">
+          <label for="image-model-aup">Acceptable Use Policy</label>
+          <input id="image-model-aup" class="endpoint-input" type="text" readonly spellcheck="false" value="https://stability.ai/use-policy">
+          <button class="secondary-action" id="image-model-copy-aup" type="button">Copy</button>
+        </div>
+        <p class="settings-help">Downloads only when you click Accept licence and download. Each request is listed in the Privacy Receipt. Not available while Offline.</p>
+        <p class="settings-help" id="image-model-status" role="status" aria-live="polite"></p>
+        <div class="settings-inline-actions">
+          <button class="primary-action" id="image-model-download" type="button">Accept licence and download</button>
+          <button class="secondary-action" id="image-model-cancel" type="button" hidden>Cancel</button>
+          <button class="secondary-action" id="image-model-delete" type="button" hidden>Delete</button>
+        </div>
+      </section>
       <section class="settings-section" aria-label="Sensitive topics">
         <h2>Sensitive topics</h2>
         <label class="settings-check"><input type="radio" name="sensitive-topics" id="sensitive-strict" value="strict" checked><span>Strict — Health, legal, money, relationships, beliefs and other personal topics are never searched without asking. Most private.</span></label>

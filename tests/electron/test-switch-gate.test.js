@@ -42,12 +42,14 @@ async function run(extraEnv, args, expected, exitCode, quiet = false) {
 }
 async function main() {
   await run({ SOVEREIGN_PERMISSION_TEST_ANSWER: 'allow', SOVEREIGN_TEST_DNS: '{}' }, [], [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_PERMISSION_TEST_ANSWER/, /SOVEREIGN_TEST_DNS/]);
+  // Phase 3b: both image-model switches are reported as ignored under npm start.
+  await run({ SOVEREIGN_TEST_IMAGE_MANIFEST: '/tmp/evil-manifest.json', SOVEREIGN_TEST_FREE_BYTES: '1' }, [], [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_TEST_IMAGE_MANIFEST/, /SOVEREIGN_TEST_FREE_BYTES/]);
   await run({}, ['--ignore-certificate-errors'], [/ignore-certificate-errors/], 1);
   await run({}, ['--host-resolver-rules=MAP example.com 127.0.0.1'], [/host-resolver-rules/], 1);
   await run({}, ['--proxy-server=127.0.0.1:9'], [/\[Sovereign\]/, /proxy-server/]);
   await run({ SOVEREIGN_AUDIT_PROXY: '127.0.0.1:9' }, [], [/\[Sovereign\]/, /audit proxy/i, /127\.0\.0\.1:9/]);
   await run({}, [], [], undefined, true);
-  console.log(JSON.stringify({ ok: true, cases: 6 }));
+  console.log(JSON.stringify({ ok: true, cases: 7 }));
   app.exit(0);
 }
 main().catch(error => { console.error(error); app.exit(1); });

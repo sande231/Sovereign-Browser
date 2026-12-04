@@ -154,6 +154,19 @@ contextBridge.exposeInMainWorld('sovereign', {
       return () => ipcRenderer.removeListener('chats:changed', listener);
     }
   },
+  // Phase 3b: image model card (Settings). The main process accepts these from Settings only.
+  imageModel: {
+    getState: () => ipcRenderer.invoke('image-model:get-state'),
+    start: () => ipcRenderer.invoke('image-model:start'),
+    cancel: () => ipcRenderer.invoke('image-model:cancel'),
+    delete: () => ipcRenderer.invoke('image-model:delete'),
+    getLicence: () => ipcRenderer.invoke('image-model:get-licence'),
+    onState: callback => {
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on('image-model:state', listener);
+      return () => ipcRenderer.removeListener('image-model:state', listener);
+    }
+  },
   modelSetup: {
     getState: () => ipcRenderer.invoke('model-setup:get-state'),
     start: () => ipcRenderer.invoke('model-setup:start'),
