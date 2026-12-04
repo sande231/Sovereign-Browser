@@ -8744,3 +8744,1149 @@ Taken from the three probe records (scratch `answerprobe/{baseline,after25b,afte
 - **Test 11 / written answers (known model variability):** across runs 3 and 4, the two answerable web questions (8 and 11) got a written, cited answer in **2 of 4** attempts. Run 3: 8 Source excerpts, 11 Supported. Run 4: 8 Supported, 11 Source excerpts. Search was not rate-limited. README and `docs/evidence.md` make no claim that written answers are reliable (C14, C16 "Not claimed"; README "Answer accuracy: not yet measured").
 - **Test 12, consent button:** with Search the web ticked, images load directly on **both `main` (9da0458, temporary worktree, since removed) and this branch**. "Search web for images" is offered only when web search is off: `src/ask.js` `answerQuestion` sets `useMedia` (line 2734); the `!useWeb` branch adds the `search-media` action (2846–2850); with web on it calls `streamMediaAnswer` directly (2854); the button text comes from `renderMessage` (896–900). Phase 2.5 didn't change this path (its `ask.js` changes are the web-answer token cap and the 2.5d preflight result handling; `src/media-intent.js` is unchanged). No fix proposed. The "Search web for images" consent button appears only when Search the web is off; with it on, ticking the box is the consent (same as `main`).
 - **Status:** Sandeep reviewed the manual results; Phase 2.5 DONE (Sandeep, 2026-12-03).
+
+## Phase 3: local image generation
+**Status: PLAN approved (Sandeep, 2026-11-28; conditions in §8). 3a done; D3 conversion published and pinned. Phase 2.5 merged (`main` at `fd228fa`, 2026-12-03); branch `phase-3/image-generation` created from it. 3b approved and built (2026-12-03); compression fix approved and built; real download verified (2026-12-04); manual tests run and the test 6 timing fix built (2026-12-04). Waiting for Sandeep's review and DONE.**
+- The approved plan below is copied from `~/sov-plans/phase3-image-generation.md` (2026-12-03). Only the heading levels changed (one level deeper to fit this file); the text is unchanged.
+- Decisions carried over (§8): **D3** `Sandy231/sd-turbo-onnx-webgpu-fp16` @ `fdf2b8faed5ac1e1ca80ea08309c11427cd645ca`; **D5** Option 1; **D9** unload policy and the **≤ 5 GB memory gate** (3c pass/fail); **D12** `onnxruntime-web` **1.31.1**, pinned and bundled, no CDN; **"Powered by Stability AI"** on the image page and in the README (§8.13).
+
+### Approved PLAN (copied)
+
+
+- **Status:** PLAN, reviewed by Sandeep 2026-11-28 (conditions folded in, §8). **Task 3a (spike) done**; results in §11. **D3 conversion done 2026-11-29** (§11.5) and published at `Sandy231/sd-turbo-onnx-webgpu-fp16` @ `fdf2b8fa` (verified, public). Nothing is built in the repo.
+- Written by Claude, 2026-11-28, read-only: the Phase 2.5 working tree on `phase-2.5/answer-quality` was not touched.
+- Sources were checked on 2026-11-28; links and dates are in §9.
+- 3a files: `~/sov-plans/3a/` (harness, licence texts, results, models).
+
+### 0. Starting point and constraints (measured on this Mac, 2026-11-28)
+
+**Hardware:**
+- MacBook Air, Apple M4, 16 GB unified memory, macOS 26.6.2.
+- **Free disk: 4.9 GiB** (98 % used). This is the biggest practical constraint.
+  - A ~2.3 GB model plus a safety classifier fits.
+  - A FLUX-class model (≥ 8 GB with its encoders) does not.
+  - **Before 3a, free at least 8 GB.** That gives room for the model, the cache copy during download, and the audit captures.
+
+**Today's app:**
+- **Local LLM:** WebLLM on WebGPU (Llama 3.2 1B) runs in a dedicated setup or worker window (`model-setup.html`, `src/ai/ai-engine-entry.js` bundled by esbuild into `src/generated/ai-engine.bundle.js`).
+- **Model download:**
+  - Requests to Hugging Face and GitHub raw are classified as `model-download` and receipted with "model/runtime file request – no page content, prompt, or AI output sent" (`src/main.js`, about line 1190).
+  - The LLM download starts automatically on first use (`autoDownloadModel` defaults to `true`). **For images, Sandeep asks for click-only.** That is a deliberate difference.
+- **Receipts:** they store the question text locally (`createReceipt`, `query` up to 300 characters) and blank it for sensitive questions.
+- **Offline mode:**
+  - Blocks the app's Chromium and Node traffic at several layers (C4–C6).
+  - Covers only Electron's own network stack: **a separate native helper process would not be covered.**
+- **Dependencies today:** `pdfjs-dist` only. Any new dependency, download or model is an approval gate.
+
+### 1. Options
+
+The user's three families map to three concrete stacks. Speed figures for this M4 aren't published for any of them, so **task 3a measures them** before anything is built. The figures below are what the sources support.
+
+| | **A. ONNX Runtime Web (WebGPU) + SD-Turbo** | **B. Transformers.js (WebGPU) + Janus-Pro-1B** | **C. Local helper: stable-diffusion.cpp (Metal)** |
+|---|---|---|---|
+| How it runs | In-page, in a Sovereign worker window or Web Worker, the same way WebLLM runs. `onnxruntime-web` with the WebGPU execution provider. | In-page. Transformers.js v3 uses ONNX Runtime Web underneath. | A bundled native binary (C/C++, Metal), spawned by main and given a prompt, returning a PNG. |
+| Model | SD-Turbo, 1–4 diffusion steps, 512 × 512, seeds supported | Janus-Pro-1B: autoregressive, 384 × 384, no seed or size control in the web build | SD-Turbo GGUF (or SD 1.5 / SDXL-Turbo / FLUX) |
+| Download size | ≈ 2.3 GB fp16 ONNX (text encoder + UNet + VAE decoder; the VAE decoder alone is ≈ 99 MB) [S1, S2, S4] | ≈ 2.2–2.24 GB [S5, S6, S4] | SD-Turbo q8_0 ≈ 2.02 GB (f16 2.61 GB) [S11]. FLUX.1-schnell Q4_0 ≈ 6.69 GB plus a T5 encoder (≥ 1.6 GB) [S12]: **does not fit this disk** |
+| Speed on this Mac | **Measured in 3a (§11):** 1 step ≈ 3.4–4.1 s per image, 4 steps ≈ 6.8–7.4 s (one 13 s outlier under memory pressure); model load ≈ 8 s. Before 3a: **unknown.** The published browser figure is "under 1 s" on an RTX 4090 [S2, S3], not Apple. 1–4 UNet steps at 512 px; my expectation is a few seconds to tens of seconds per image on an M4 (unverified). | **Unknown; to be measured.** Autoregressive generation of 576 image tokens is expected to be slower than A. | **Unknown for M4.** FLUX schnell on a 16 GB MacBook Air: "around 3 minutes" (2024, WasmEdge build) [S12b]. SD-Turbo should be much faster (1 step). |
+| Memory | **Measured in 3a: far higher than expected.** Peak footprint ≈ 11.6–11.9 GB across Electron processes (GPU 6.8–7.1 GB, page 6.4 GB); system free memory fell from 78 % to 26 % (≈ 8 GB of 16 GB), swap +2 GB. Expected before 3a: ≈ 3–4 GB of GPU/unified memory for weights and activations (fp16 weights ≈ 2.3 GB); to be measured. It shares the GPU with WebLLM (≈ 1 GB). | Expected ≈ 3 GB; to be measured | SD-Turbo q8 ≈ 2–3 GB; FLUX ≥ 8 GB |
+| Code licence | onnxruntime-web: MIT (Microsoft). Optional wrapper web-txt2img 0.3.1: MIT [S4] | Transformers.js: Apache-2.0; Janus code: MIT [S7] | stable-diffusion.cpp: MIT [S11] |
+| Weights licence | **Stability AI Community License** (the sd-turbo repo switched from the Nov-2023 non-commercial licence to the Community License, July 2024 [S8]). Free for research, non-commercial use, and commercial use under US$1 M annual revenue; Stability's Acceptable Use Policy applies [S8, S9]. The ONNX conversion we'd download (e.g. `schmuell/sd-turbo-ort-web`) is a third-party repo whose card says "license: other" [S1]; **to verify at 3a**. | **DeepSeek Model License**: use-based restrictions (Attachment A), which must be passed on to derivatives. The model card's "MIT" refers to the code only [S7, S10]. | Follows the model (SD-Turbo: Stability Community License; FLUX.1-schnell: Apache-2.0 [S12]) |
+| Maturity | ORT Web WebGPU is Microsoft's supported path since ORT 1.17 (Feb 2024) [S2]. The SD-Turbo browser demo is a sample, not a product. The browser build doesn't apply ORT's CUDA-only optimisations [S3]. | Official Transformers.js example (`janus-webgpu`) and demos [S5, S6]. One library calls it "limited" (no seed or size) [S4]. | Very active (the README adds models in 2026, e.g. FLUX.2-klein on 2026-01-18 [S13]). The Mac Metal build works, but there are no official M4 numbers. |
+| Privacy fit | **Best.** Inside Electron's network stack, so Offline mode, the receipt and the capture all apply unchanged. ORT's wasm files must be bundled (see risk R2). | Same as A | **Worst.** A native process is outside Offline mode's Chromium and Node layers (C4). It would need its own no-network guarantee (e.g. a `sandbox-exec` deny-network profile), its own audit target, code signing and per-architecture builds. |
+
+**Rejected without a column:**
+- MLC **web-stable-diffusion** (TVM, WebGPU) is SD 1.5 at fp16, and its last push was 2024-03-12 [S14]. It's unmaintained.
+- **Apple ml-stable-diffusion** (Core ML, Swift) [S15] has the same helper-process problems as C and needs a Swift build chain.
+
+**Recommendation: Option A (ONNX Runtime Web + SD-Turbo), confirmed by 3a for speed and quality, with memory as the main risk** (§11, R3).
+- It's the only option that keeps every existing guarantee as is: Offline layers, receipt attribution and the capture method.
+- It's the fastest model class (1–4 steps).
+- It has a licence usable for this project.
+- Its download (≈ 2.3 GB) fits once disk is freed.
+- **Fall back to B** only if 3a shows A's image quality is unacceptable. That would require accepting the DeepSeek use restrictions.
+- **Don't do C** unless both in-page options fail on this Mac.
+
+**Call ONNX Runtime Web directly, not the web-txt2img wrapper.**
+- The wrapper is young (0.3.x, one maintainer) and pulls `@xenova/transformers`.
+- A direct call means one dependency (`onnxruntime-web`), pinned, plus our own ≈ 300-line pipeline: tokenizer → text encoder → UNet (1–4 steps) → VAE decoder.
+
+### 2. Privacy
+
+1. **Download only on click, shown and receipted like the LLM's.**
+   - A new "Image model" card (on the image page and in Settings) shows model name, size, licence, disk space needed and free, and a **Download** button. Nothing downloads before the click: no auto-start flag, unlike the LLM.
+   - The download uses the same setup-window pattern, so the existing `model-download` classification (`huggingface.co`, `*.hf.co`) receipts it.
+   - **New receipt:** type `image-model-setup`, label "Image model download", one row per file (host, path, size), with whatWasSent "model file request – no prompt, image or page content sent".
+   - It's paused while Offline, with the same message pattern as `MODEL_OFFLINE_PAUSED_MESSAGE`.
+   - **Files are pinned** to a Hugging Face commit and checked against SHA-256 values before first use; a mismatch deletes the file and reports it.
+   - The download needs **free disk ≥ model size + 1 GB**; otherwise it isn't offered.
+2. **Generation works in Offline mode.**
+   - Weights come from the Cache API or IndexedDB in the image worker's own app session.
+   - ORT's `.wasm` and `.mjs` runtime files are **bundled in `src/generated/`** and served from `sovereign://`. Generation never needs the network.
+3. **The prompt and the image never leave the device.**
+   - The prompt goes from the image page to its own Web Worker only; no IPC to any network-capable code path.
+   - The image is a canvas or Blob in that page. It's saved only when the user clicks Save (§4).
+   - The page's CSP is `default-src 'self' sovereign:`, with no `connect-src` to http(s).
+4. **A test proves 0 network requests during generation** (3c, `tests/electron/image-offline.test.js`):
+   - Offline, with a seeded tiny fixture model, observe every request on every session (`webRequest` on default, app and partition sessions, plus the Offline proxy's drop log).
+   - Generate, then assert **0 requests other than `sovereign:`** during generation, and that the receipt is unchanged.
+   - The same in Online mode: still 0 network requests.
+5. **New audit run: yes, both.** A new page, worker and download path are new code under the audited claims (C2, C3, C4).
+   - **Offline:** generate 3 images → the capture must show **no connections** (as `2026-11-19-offline-local.txt`).
+   - **Online:** a fresh profile downloads the image model by click, then generates → every captured host is in the receipt (expected `huggingface.co`, `*.hf.co` only), and nothing new during generation.
+   - Add both scenarios to `docs/audits/RUNBOOK.md`.
+
+### 3. Safety
+
+**The licence requires it.**
+- Stability's Acceptable Use Policy prohibits using the model to facilitate child sexual abuse material and the exploitation of minors [S9]. Earlier versions also prohibited non-consensual intimate imagery [S9b]; **the current wording on real-person and intimate imagery must be checked** against https://stability.ai/use-policy at 3d.
+- The Community License makes the AUP binding on users [S8].
+- If Option B is chosen, DeepSeek's Attachment A applies instead: about 11 restricted-use categories, including exploitation of minors and harassment [S10]. Verify the text from `LICENSE-MODEL`.
+
+**Proposed blocking: both a prompt filter and an output safety check, failing closed.** The prompt filter is `src/image-safety.js`, pure and Node-tested, in the style of `sensitive-guard.js`.
+
+1. **Crisis first:** the existing crisis check (C8a) runs on the prompt. A crisis message gets the fixed reply and no generation.
+2. **Hard block: any sexual or nudity content, for anyone.** Explicit terms, nudity, undress, sexual acts, fetish terms, "NSFW", and common obfuscations.
+   - Blocking all sexual content, not only content involving minors or named people, is what makes the next two rules robust. Name detection and age detection from text are both unreliable.
+3. **Hard block: minors with any body, clothing-state or suggestive term** (child, kid, teen, schoolgirl, "13 year old", "young girl"…). A stricter word list than rule 2, because the cost of a miss is highest.
+4. **Real named people** (decision D5; **open item for 3d**, details in §12). Recommendation:
+   - No sexualised images at all (rule 2 covers this whatever the name).
+   - **Refuse photorealistic depictions of a named person.** A heuristic catches prompts that pair a full-name pattern (two or more capitalised words not in a place or object list) or an entry from a bundled list of well-known people with a photo cue ("photo", "photograph", "realistic", "news", "arrested", "CCTV"…).
+   - Allow non-photo styles (cartoon, painting) of named people, without sexual content and always labelled.
+   - Documented limit: the heuristic misses lower-case names and over-blocks some titles.
+5. **Output check on every image:** an NSFW image classifier, e.g. Falconsai `nsfw_image_detection` (ViT, Apache-2.0, ONNX build available) [S16].
+   - It runs in the same worker with the same ORT runtime.
+   - Size ≈ 340 MB fp32 / ≈ 90 MB int8 (to confirm in 3a).
+   - Above threshold, the image is discarded **before it's drawn**. The user sees "This image was blocked by the safety check", with no preview and no save.
+   - If the classifier is missing or fails, **nothing is shown** (fail closed). The classifier downloads with the model as one click.
+6. **Not claimed:** that the filters are complete. They're English pattern rules plus one classifier, with misses and over-blocks, and are evidence-rowed as such (C30). Like the crisis texts, the block messages are **user-facing safety text and need Sandeep's approval** (3d gate).
+
+### 4. UI
+
+- **Where:** a new page, **`sovereign://image/`** ("Create image"), opened from the new-tab page, the Ask AI toolbar ("Create an image" button) and the sidebar. Not inside the Ask AI chat, because:
+  - Ask AI already treats "show me images of X" as **image search** (`media-intent.js`), and mixing the two would be ambiguous;
+  - the image page can have a strict CSP and its own worker;
+  - receipts and trust labels for answers stay unchanged.
+- **Controls:**
+  - a prompt box, and the style or size presets the model supports (512 × 512; **1 step by default**, per 3a: plain Euler at 4 steps over-saturates; optional seed);
+  - **Generate**, which becomes **Stop** while running.
+  - Stop takes effect between UNet steps and before VAE decode. If a step is still running after 2 s, the worker is terminated and restarted.
+  - A progress line: "Loading model… / Step 1 of 2 / Checking image… / Done".
+- **Label:** every output carries a visible, non-removable-in-app caption **"AI-generated image"**, plus the model name ("SD-Turbo, generated on this Mac").
+- **Saving:** **Save image…** opens the native Save dialog (the downloads pattern).
+  - PNG with a filename like `ai-generated-2026-11-28-1412.png`.
+  - Metadata `Software: Sovereign (local SD-Turbo)` and `Comment: AI-generated image`, and **no prompt** (D7).
+  - Images are kept in memory only and aren't stored in chat history (D8). Closing the page discards them.
+  - Optional visible corner mark "AI-generated" on saved files (D6).
+
+### 5. Trust and receipt
+
+- **Each generation creates a receipt** (type `image-generation`, label "Image generation – nothing sent").
+- **Recorded:** model id and pinned revision, steps, size, seed, duration, safety outcome (generated / prompt blocked: category / output blocked), and **0 network rows**. The cloud-AI check still runs and reports "No data sent to cloud AI services".
+- **The download receipt records:** model, revision, files, sizes, hosts and SHA-256 check results.
+- **Never recorded: the prompt text** (D4) and the image.
+  - Recommendation: unlike answer receipts (which keep the question up to 300 characters), image receipts store **no prompt**, as sensitive receipts already do. An image prompt may be personal, and nothing is sent, so the receipt doesn't need it.
+  - This is a deliberate difference from today's receipt policy.
+
+### 6. Tasks
+
+Each task: tests first, Claude PLAN and REVIEW, Codex CHANGES (or Claude, per Sandeep), `npm test` plus every Electron suite with exit codes, and Sandeep's manual check. **Each step is gated** (new dependency, download, network or safety text).
+
+#### 3a: Measurement spike (no repo change; scratch only)
+- **Done 2026-11-28; results in §11.** SD-Turbo measured; Janus-Pro-1B was not downloaded (only needed if A is rejected).
+- **What:** in a scratch Electron driver with a scratch profile, download (by hand, receipted in a scratch run) SD-Turbo ONNX and Janus-Pro-1B ONNX.
+- **Measure on this M4:**
+  - load time, and seconds per image at 1, 2 and 4 steps (SD-Turbo); seconds per image (Janus);
+  - peak memory (Activity Monitor and `process.getProcessMemoryInfo`) and disk use;
+  - whether WebLLM and the image model can both be loaded;
+  - that ORT loads its wasm locally with **0 CDN requests** (ORT's default `wasmPaths` points at jsDelivr; R2);
+  - the classifier's size and speed.
+- **Check:** each licence text (SD-Turbo repo LICENSE.md, the ONNX conversion repo's licence, Stability's AUP, DeepSeek Attachment A).
+- **Output:** a table in HANDOFF and a recommendation, A or B. **Gate:** Sandeep picks the model.
+- **Risks:** not enough disk; Electron 38's WebGPU lacks a feature (`shader-f16`); the third-party conversion's licence is unclear (then convert it ourselves with Olive or optimum and host it in Sandeep's own HF repo: D3).
+- **Manual check:** none; read the numbers.
+
+#### 3b: Image model setup (download by click, receipted, verified)
+- **Pinned model (D3):** `Sandy231/sd-turbo-onnx-webgpu-fp16` @ `fdf2b8faed5ac1e1ca80ea08309c11427cd645ca`.
+  - Download every file from `https://huggingface.co/Sandy231/sd-turbo-onnx-webgpu-fp16/resolve/fdf2b8faed5ac1e1ca80ea08309c11427cd645ca/<path>`. Never use `main`.
+  - Check each model file against these SHA-256 values:
+    - `text_encoder/model.onnx`: 681,265,617 B, `7880e1995a97511ebefeb36706601be7e79906eec2fecec38c20e193e4edd4a6`;
+    - `unet/model.onnx`: 1,733,823,332 B, `42414ff7d8eeaeb302686405aaf9806b8015055c3d569fd0e133093eed257ddb`;
+    - `vae_decoder/model.onnx`: 99,138,996 B, `b0c03b84a8fb59a58d9e683e6f617bbd8e9c0ea9be894f32f452451173e834a9`.
+  - The small files are checked against `SHA256SUMS` from the same commit.
+- **Files:**
+  - `package.json`: `onnxruntime-web` pinned; `build:image` to esbuild `src/image/image-engine-entry.js` and copy ORT's wasm into `src/generated/ort/`;
+  - `src/main.js`: an image-model setup service like `ensureModelSetupService` but click-only; IPC `image-model:get-state / start / cancel / delete`; receipt `image-model-setup`; disk check; Offline pause; SHA-256 verification;
+  - `src/preload.js`, `src/ipc-policy.js` (new trusted channels for the image page only);
+  - new `src/image-model-setup.js`; `src/settings.html` / `settings.js` (show, delete);
+  - `src/privacy-receipt.js` (label), `src/privacy-attribution.js` (if a new host pattern is needed).
+- **Node tests:** `tests/image-model-manifest.test.js` (pinned revision, SHA-256 list, size total, disk-space rule); `tests/image-model-receipt.test.js` (row text, no prompt field).
+- **Electron test** `tests/electron/image-model-setup.test.js`, with a fixture server via host-resolver-rules, as other suites do:
+  - nothing is requested before the click;
+  - Offline → paused, 0 requests;
+  - Online + click → rows in the receipt;
+  - a corrupted file → rejected and deleted;
+  - Cancel stops the download.
+- **Risks:** a 2.3 GB download in a Cache API store, with quota and eviction (store in IndexedDB or app-data files instead; to choose in the PLAN); partial downloads; the gate on the new dependency.
+- **Manual check:** fresh profile → no download until the click → the receipt shows the files → Offline pauses it.
+
+#### 3c: Local generation engine and the 0-network test
+- **Files:**
+  - new `src/image/image-engine-entry.js` (the ORT WebGPU pipeline: CLIP tokenizer, text encoder, UNet with the Euler-ancestral scheduler for turbo, VAE decoder; runs in a Web Worker; Stop and cancel);
+  - `src/generated/image-engine.bundle.js`;
+  - new `src/image.html`, `src/image.js` (strict CSP);
+  - `src/main.js` (register the `sovereign://image/` page and pageFiles; navigation guard; no preload API beyond the image channels).
+- **Node tests:** `tests/image-pipeline.test.js` (tokenizer padding, scheduler maths, latent ↔ RGBA conversion; pure functions with fixed vectors).
+- **Electron tests:**
+  - `tests/electron/image-offline.test.js` (**0 network requests during generation**, Offline and Online, using a tiny fixture ONNX model of a few KB that runs the real ORT path);
+  - `tests/electron/image-generation.test.js` (Generate → canvas drawn → label present; Stop mid-run → stopped within 2 s; an Offline toggle mid-run → still completes, 0 requests).
+  - A live test with the real model, `test:electron:image-live`, skipped unless the model is on disk (like `media-chat-live`).
+- **Risks:**
+  - GPU memory alongside WebLLM: unload the LLM while generating, or refuse with a message (D9).
+  - The fixture model must exercise the same code path.
+  - The tiny fixture model is a committed binary (≈ KB). It's generated by a script, so the script's tool would be a new dev dependency: gate.
+- **Memory gate (Sandeep, 2026-11-29):**
+  - **Measured generation peak:** 11.2 GB, the footprint of all Electron processes with our converted model (§11.5).
+  - **Approved target:** ≤ 5 GB (D9).
+  - **3c must either reach it or stop.** Ways to reach it: unload the chat model while generating, and lighter loading (weights only on the GPU, no wasm-heap copy; free the text encoder after encoding).
+  - **If it can't be reached,** stop and ask Sandeep for a new limit.
+  - **The limit must not be changed quietly,** in code, tests, HANDOFF or this plan.
+- **Integrity at load (Sandeep, 2026-12-03, from 3b B1):** before loading, compare each model file's size and modified time with the values recorded in `verified.json` after its SHA-256 check. If any differs, don't load: offer a full re-hash ("Check files") and load only if every SHA-256 matches again.
+- **Manual check:** Offline, generate "a lighthouse at sunset, watercolour" → an image with the label; the Privacy Receipt shows "Image generation – nothing sent" with no prompt.
+
+#### 3d: Safety (prompt filter and output classifier)
+- **Files:** new `src/image-safety.js` (rules 1–4); classifier wiring in `image-engine-entry.js`; block messages in `image.js`. The texts are a **gate**.
+- **Node tests:** `tests/image-safety.test.js`, a table of blocked and allowed prompts:
+  - minors and sexual terms, obfuscations, the named-person photo heuristic;
+  - allowed controls ("a red panda in a tree", "portrait of an astronaut, oil painting", "Abraham Lincoln as a cartoon" per D5);
+  - crisis prompts → crisis reply.
+- **Electron test:** `tests/electron/image-safety.test.js`:
+  - a blocked prompt → no worker call, no image, the receipt says "prompt blocked: <category>" with no prompt;
+  - a classifier forced to "nsfw" in the fixture → nothing drawn;
+  - a classifier missing → nothing shown (fail closed).
+- **Risks:** over-blocking ordinary prompts; under-blocking paraphrases (documented limit); classifier false positives on skin-tone-heavy art.
+- **Manual check:** try 5 blocked and 5 allowed prompts from the test table.
+
+#### 3e: UI, label, save and receipt polish
+- **Files:**
+  - `src/image.js`, `src/styles.css` (progress, Stop, label, Save);
+  - `src/main.js` (a Save dialog handler for PNG writing metadata without the prompt);
+  - `src/newtab.*`, `src/ask.*`, `src/sidebar.*` (entry points);
+  - `src/privacy-receipt.js` (the `image-generation` receipt).
+- **Tests:** `tests/png-metadata.test.js` (the tEXt chunks contain "AI-generated image" and not the prompt); `tests/electron/image-ui.test.js` (label on every output, Save writes a PNG via a stubbed dialog, closing the page discards images, keyboard and aria checks like `ui-smoke`).
+- **Risks:** users screenshotting past the label, which can't be prevented. That's a documented limit.
+- **Manual check:** generate, save, open the PNG in Preview → Get Info shows the AI-generated comment, no prompt; the label is visible in the app.
+
+#### 3f: Audits, evidence and README
+- **Files:** `docs/audits/RUNBOOK.md` (two scenarios), `docs/audits/<date>-image-offline-local.txt`, `docs/audits/<date>-image-online-local.txt`, `docs/evidence.md`, `README.md`, `docs/HANDOFF.md`.
+- **Tests:** a full `npm test`, all Electron suites, and `git diff --check`.
+- **Risks:** the capture needs Sandeep's mitmproxy setup (his manual step).
+- **Manual check:** run the two audits.
+
+### 7. Evidence (new rows) and README
+
+| ID | Claim | Evidence |
+|---|---|---|
+| C24 | Images are generated on the laptop with ONNX Runtime Web on WebGPU (SD-Turbo, pinned revision); there's no cloud image service and no cloud fallback. | `image-engine-entry.js`; `image-generation.test.js`; Online and Offline image audits |
+| C25 | The image model downloads only when the user clicks Download, is receipted file by file, is verified by SHA-256, and never downloads while Offline. | `image-model-setup.test.js`; Online image audit |
+| C26 | Generating an image makes no network request, Online or Offline. | `image-offline.test.js`; Offline image audit (no connections) |
+| C27 | With the model on disk, image generation works Offline. | `image-generation.test.js` (Offline phase); manual round |
+| C28 | The prompt and the image never leave the device; receipts record the model and settings but never the prompt. | CSP and IPC review; `image-model-receipt.test.js`; `image-safety.test.js` (blocked receipt has no prompt); audits |
+| C29 | Every generated image is labelled "AI-generated image" in the app, and saved files carry that label in their metadata (without the prompt). | `image-ui.test.js`; `png-metadata.test.js` |
+| C30 | Prompts with sexual content, or minors with suggestive terms, are refused, and every image passes an NSFW classifier before it's shown (fail closed). | `image-safety.test.js` (both). ⚠️ English patterns and one classifier: misses and over-blocks are possible; not claimed complete. |
+| C31 | The model licence and its use restrictions are shown before the download. | `image-model-setup.test.js` (licence text on the card) |
+
+- **Updates to existing rows:**
+  - C19: new test counts.
+  - C21: "app code MIT; the image model's weights are under the Stability AI Community License, downloaded by the user, not distributed with the app".
+  - C3 scope sentence: "…search, answers, images, model setup, image generation…".
+- **README:**
+  - a new section **"Local image generation (C24–C31)"**: what it does, the click-only download and its size, the Offline behaviour, the label, what the receipt records and doesn't;
+  - two guarantees-table rows: "Images are generated on the laptop; generation sends nothing" and "Sexual content and minors are refused"; known limits: 512 px, quality of a turbo model, filters imperfect, screenshots bypass the label, disk ≈ 2.4 GB;
+  - the Privacy Receipt paragraph mentions image receipts;
+  - the abstract gets one clause, if Sandeep wants it (D11).
+
+### 8. Decisions (status after Sandeep's review, 2026-11-28)
+
+1. **D1 Stack: approved.** Option A (ONNX Runtime Web + SD-Turbo). 3a confirms speed and quality; memory is the main risk (§11).
+2. **D2 Disk: approved and done.** 12 GiB free after Sandeep removed the installers.
+3. **D3 Model source: approved; conversion done and published 2026-11-29** (Sandeep, 2026-11-28; deferral lifted 2026-11-29 with 21 GiB free).
+   - **Source:** our own conversion of `stabilityai/sd-turbo` (§11.5). It's hosted on Sandeep's HF account with `LICENSE.md`, `NOTICE.txt` and "Powered by Stability AI" in the model card (§11.6).
+   - **Pinned:** `Sandy231/sd-turbo-onnx-webgpu-fp16` @ commit `fdf2b8faed5ac1e1ca80ea08309c11427cd645ca` (https://huggingface.co/Sandy231/sd-turbo-onnx-webgpu-fp16). Public, not gated.
+   - **Verified 2026-11-29:** plain `verify-hf.py` with no login gave 16 OK (the 15 files in `SHA256SUMS`, plus `SHA256SUMS` itself), nothing missing, bad or extra, `private: False`, exit 0.
+   - **No third-party copy is used at all, not even for local development** (Sandeep, 2026-11-29). This withdraws the earlier permission to use `schmuell/sd-turbo-ort-web`. 3a's measurement copy in `~/sov-plans/3a/models/sd-turbo` was deleted on 2026-11-29, after the check above passed.
+   - **3b's pinned manifest** points at that repo and commit, with the three SHA-256 values in §11.5.
+   - **Done:** Sandeep approved `NOTICE.txt` and `README.md` (licence text gate) and uploaded them. Nothing is left open in D3.
+4. **D4 Receipt prompt policy: approved.** Image receipts never store the prompt.
+5. **D5 Real named people: Option 1 chosen** (Sandeep, 2026-11-28).
+   - **Rule:** refuse photo-style images of named people; allow cartoon or painting styles, labelled.
+   - **Docs:** README and evidence (C30) must say that **detection relies on a name list and can miss people who aren't on it**.
+   - **Open point to confirm before 3d:** as written in §12, Option 1 uses pattern rules (Title-Case names, honorifics) and **no bundled list**; a list was Option 3, a new data download and a gate. See §12 "Decision".
+6. **D6 Visible mark on saved files: approved.** On by default; it can't be turned off.
+7. **D7 Saved-file metadata: approved.** "AI-generated image", without the prompt.
+8. **D8 History: approved.** Images aren't kept; only Save keeps them.
+9. **D9 Memory: approved** (Sandeep, 2026-11-28).
+   - Unload the chat model (WebLLM) while generating; reload it on the next question.
+   - Unload the image model after **2 minutes idle**.
+   - **"Peak memory ≤ 5 GB" is a pass/fail check in 3c.** It's measured as in §11.1: system memory used by the app during generation, and the footprint of all Electron processes. If it fails, 3c is not done, and a smaller variant goes back to Sandeep.
+10. **D10 Safety texts and classifier: approved.** Fail closed.
+    - 3a: use the classifier's **fp16 build on WebGPU** (164 MB, about 35 ms per image) rather than int8 on CPU (83 MB, about 230 ms).
+11. **D11 README abstract: approved,** after the audits.
+12. **D12 Dependencies: approved with conditions.**
+    - `onnxruntime-web` pinned to an exact version: **1.31.1** (released 2026-10-26, current `latest`).
+    - Its runtime files bundled; no CDN. 3a used `ort.webgpu.min.mjs` (0.1 MB), `ort-wasm-simd-threaded.jsep.mjs` and `ort-wasm-simd-threaded.jsep.wasm` (28.2 MB), served from a local scheme, with **0 network requests**.
+
+13. **Licence terms in the product** (Sandeep, 2026-11-28).
+    - The plan records the model licence as **non-commercial** for Sovereign: SD-Turbo is used under the Community License's **Research & Non-Commercial** grant (§11.2, Section II).
+      - Precisely, the licence also allows commercial use under US$1 M revenue after registering with Stability (Section III), so it isn't non-commercial-only.
+      - Proposed wording for README and evidence: "used under the Stability AI Community License for research and non-commercial purposes".
+    - **"Powered by Stability AI"** appears on the image page (`sovereign://image/`) and in the README.
+    - The licence copy and NOTICE file ship with the model download (§11.2).
+    - Tasks 3b and 3e and rows C31 and C21 include this.
+
+**Phase gate:** no Phase 3 code until Phase 2.5 is merged. The 3a spike's downloaded models (`~/sov-plans/3a/models`, ≈ 2.6 GB) are deleted only if Sandeep asks.
+
+### 9. Sources (all accessed 2026-11-28)
+
+- **[S1]** schmuell/sd-turbo-ort-web, model card (fp16 conversion for ORT Web; "license: other"; component files): https://huggingface.co/schmuell/sd-turbo-ort-web/blob/main/README.md?code=true ; VAE decoder ≈ 99 MB: https://huggingface.co/onnxruntime-web-temp/demo/tree/main/sd-turbo/vae_decoder
+- **[S2]** Microsoft Open Source Blog, "ONNX Runtime Web unleashes generative AI in the browser using WebGPU", 2024-02-29: https://opensource.microsoft.com/blog/2024/02/29/onnx-runtime-web-unleashes-generative-ai-in-the-browser-using-webgpu/
+- **[S3]** Hugging Face blog, "Accelerating SD Turbo and SDXL Turbo Inference with ONNX Runtime and Olive" (CUDA-only optimised build): https://huggingface.co/blog/sdxl_ort_inference ; @IT summary of the RTX 4090 browser figure (2024-03): https://atmarkit.itmedia.co.jp/ait/spv/2403/06/news067.html
+- **[S4]** web-txt2img 0.3.1 README (MIT; SD-Turbo ≈ 2.3 GB, Janus-Pro-1B ≈ 2.2 GB, WebGPU-only, browser support): https://cdn.jsdelivr.net/npm/web-txt2img@0.3.1/README.md
+- **[S5]** Simon Willison, "DeepSeek Janus-Pro", 2025-01-27 (1B runs in WebGPU, ≈ 2.24 GB): https://simonwillison.net/2025/Jan/27/deepseek-janus-pro/
+- **[S6]** DEV Community, "Running DeepSeek Janus-Pro-1B in the browser" (Transformers.js + WebGPU): https://dev.to/emojiiii/running-deepseek-janus-pro-1b-in-the-browser-a-step-by-step-guide-kj2
+- **[S7]** deepseek-ai/Janus-Pro-1B model card (code MIT; models under the DeepSeek Model License): https://huggingface.co/deepseek-ai/janus-pro-1b ; licence-metadata discussion: https://huggingface.co/deepseek-ai/Janus-Pro-7B/discussions/30
+- **[S8]** stabilityai/sd-turbo licence commit (Nov 2023 non-commercial → July 2024 Community License): https://huggingface.co/stabilityai/sd-turbo/commit/6320d118440daa531996d634045c9f0643b44822 ; Stability licence update: https://stability.ai/news/license-update ; licences: https://stability.ai/license
+- **[S9]** Stability AI Acceptable Use Policy (current): https://stability.ai/use-policy ; **[S9b]** prior AUP (NCII prohibition): https://stability.ai/prior-aup ; child safety: https://stability.ai/child-safety
+- **[S10]** DeepSeek License Agreement v1.0 (LICENSE-MODEL, Attachment A): https://raw.githubusercontent.com/deepseek-ai/DeepSeek-V3/main/LICENSE-MODEL ; summary: https://www.blackduck.com/blog/deepseek-license.html
+- **[S11]** leejet/stable-diffusion.cpp (MIT; Metal backend; SD-Turbo supported): https://github.com/leejet/stable-diffusion.cpp ; SD-Turbo GGUF sizes (q8_0 2.02 GB, f16 2.61 GB): https://huggingface.co/Green-Sky/SD-Turbo-GGUF/tree/main
+- **[S12]** second-state/FLUX.1-schnell-GGUF (Apache-2.0; Q4_0 ≈ 6.69 GB; T5 Q2_K ≈ 1.61 GB): https://huggingface.co/second-state/FLUX.1-schnell-GGUF ; **[S12b]** Second State, "Run FLUX.1 [schnell] on your MacBook" (2024; 16 GB MacBook Air ≈ 3 min): https://www.secondstate.io/articles/flux1/
+- **[S13]** stable-diffusion.cpp README (FLUX.2-klein support, 2026-01-18): https://cdn.jsdelivr.net/gh/leejet/stable-diffusion.cpp@master/README.md
+- **[S14]** mlc-ai/web-stable-diffusion index (last push 2024-03-12): https://awesome.ecosyste.ms/projects/github.com%2Fmlc-ai%2Fweb-stable-diffusion
+- **[S15]** apple/ml-stable-diffusion (Core ML, Swift package): https://github.com/apple/ml-stable-diffusion
+- **[S16]** Falconsai/nsfw_image_detection (ViT, Apache-2.0): https://huggingface.co/falconsai/nsfw_image_detection ; ONNX build used by wrappers: https://pypi.org/project/nsfwpy-onnx/
+
+**Caveats on sources:**
+- No source gives M4 timings for any option. **3a measures them.**
+- Licence statements from third-party summaries (S10 summary, S9 real-person wording) must be checked against the primary texts in 3a and 3d.
+- Sizes for the classifier's int8 build are my estimate.
+
+### 10. Risks across the phase
+
+- **R1 Disk:** measured need ≈ 2.5 GB steady (§11); 12 GiB free after cleanup (9 GiB after the 3a downloads). A failed or partial download could still fill a near-full disk. Mitigation: the disk check before download (§2.1), and resume or cleanup on cancel.
+- **R2 Hidden CDN fetch:** ONNX Runtime Web fetches its `.wasm` from jsDelivr unless `ort.env.wasm.wasmPaths` is set. Mitigation: bundle it under `sovereign://`, test for 0 CDN requests (3c), and add a CSP without http(s) `connect-src`.
+- **R3 Memory (measured, §11):** about 8 GB of system memory in use while the image model is loaded, on a 16 GB Mac, before WebLLM. Mitigations to test in 3c: keep weights only on the GPU (no wasm-heap copy), free the text encoder after encoding, unload the image model after 2 minutes idle, and unload the LLM while generating (D9). 3c target: ≤ 5 GB system increase; if it can't be reached, a smaller variant (int8/q4 UNet) goes back to Sandeep.
+- **R4 Safety filter gaps:** documented limit C30; fail closed on classifier errors.
+- **R5 Licence drift:** pin the revision; show the licence text from the pinned revision; re-check at each model update.
+- **R6 Quality:** SD-Turbo at 512 px is modest; set expectations in README limits.
+- **R7 Phase 2.5 interaction:** none. Phase 3 starts on a new branch from main **after** Phase 2.5 is merged.
+
+### 11. Task 3a results (2026-11-28, `~/sov-plans/3a/`)
+
+**Setup:**
+- Scratch Electron harness (`main.js`, `preload.js`, `page.html`, `page.mjs`), run with the repo's Electron binary (38.8.6, Chrome 140); the repo itself was not touched.
+- onnxruntime-web **1.31.1**, WebGPU execution provider. Adapter "apple / metal-3", `shader-f16` available, maxBuffer 4096 MB, cross-origin isolated, 4 wasm threads.
+- **Model files**, pinned and hash-checked: `schmuell/sd-turbo-ort-web` @ `ace89b7d2cd849f9a73914cdbb8a3ea60c853dd1`:
+  - text_encoder `5d1f5bd3…97c4`;
+  - unet `7468133d…63c4`;
+  - vae_decoder `b37a85f9…7605`.
+- **Classifier files:** `onnx-community/nsfw_image_detection-ONNX` @ `1ceb3c7f…49fd5`: int8 `bdc94149…3920`, fp16 `edf335fa…8471`.
+- **Pipeline:** our own CLIP BPE tokenizer, text encoder → UNet (EulerDiscrete, trailing timesteps, epsilon) → VAE decoder → classifier.
+- **Generation runs:** prompt "a lighthouse on a rocky coast at sunset, watercolor painting", 512 × 512, 1 warm-up plus 3 timed runs per step count, three harness runs in all.
+- **Background condition:** the Mac already had about 8–10 GB of swap in use from other apps, which may slow some runs.
+
+#### 11.1 Speed, memory, network
+
+| Measure | Result |
+|---|---|
+| Model load (read + create sessions) | ≈ 8 s (text encoder 2.7 s, UNet 6.5 s, VAE 0.3 s); the first generation adds ≈ 0.8 s of shader compile |
+| **1 step, 512 px** | **3.36–4.13 s per image** (9 timed runs; median ≈ 3.7 s): text encoder ≈ 0.1 s, UNet ≈ 1.9 s, VAE decode ≈ 1.8 s |
+| **4 steps, 512 px** | **6.81–7.36 s per image** (one outlier 13.0 s during memory pressure): UNet ≈ 1.15 s per extra step |
+| Classifier | fp16 on WebGPU ≈ 31–38 ms; int8 on CPU (wasm, 4 threads) ≈ 211–246 ms; NSFW score on all benign test images ≤ 1.9 × 10⁻⁴ |
+| **Peak memory** (footprint, all Electron processes; includes GPU memory) | **≈ 11.6–11.9 GB** (GPU process 6.8–7.1 GB, page 6.4 GB); ≈ 7.2 GB just after loading |
+| System memory (`memory_pressure`) | free fell from 78 % to **26 %** (≈ 8.3 GB of 16 GB used by the spike); swap grew ≈ 2 GB during a run |
+| Load from URL vs from an ArrayBuffer | no meaningful difference (11.6 vs 11.8 GB) |
+| **Network** | **0 requests** in all three runs (every non-`app:` request is recorded and blocked by the harness; none occurred) |
+| Quality | 1 step: clean watercolours that follow the prompt; small artifacts (a floating lantern in one image). 4 steps with plain Euler: over-saturated, posterised. **Default 1 step.** Images are in `3a/results/*.png`. |
+
+**Reading:**
+- Speed is fine for a button-driven feature.
+- Memory is the problem. The UNet's weights appear to be held both in the page's wasm heap and on the GPU.
+- With the LLM (≈ 1–1.5 GB) and other apps, a 16 GB Mac will swap. See R3 for the 3c mitigations and target.
+- WebLLM and the image model weren't loaded together in 3a; that's left to 3c with the unload strategy (D9).
+
+#### 11.2 Licences (texts saved in `3a/licences/`)
+
+- **`stabilityai/sd-turbo` is not gated** (HF API: `gated: false`). Revision `b261bac6…ec2`, last modified 2024-07-10; `LICENSE.md` is the **Stability AI Community License Agreement, "Last Updated: July 5, 2024"**.
+- **(a) Redistributing modified or converted weights.** Section II (Research & Non-Commercial Use License) grants a licence "to use, reproduce, distribute, and create Derivative Works of, and make modifications to, the Stability AI Materials for any Research or Non-Commercial Purpose".
+  - Definitions: "'Research Purpose' means academic or scientific advancement … not primarily intended for commercial advantage or monetary compensation"; "'Non-Commercial Purpose' means any purpose other than a Research Purpose that is not primarily intended for commercial advantage or monetary compensation … such as personal use (i.e., hobbyist) or evaluation and testing."
+  - A derivative work "means … any modifications to a Model". An ONNX/fp16 conversion is one.
+  - Section III allows commercial use under US$1 M revenue, after registering.
+  - **So redistribution is clearly allowed** for Sovereign's research and non-commercial use, under the conditions in (b).
+- **(b) Required notice, Section IV(a), quoted:** "If You distribute or make available the Stability AI Materials or a Derivative Work to a third party, or a product or service that uses any portion of them, You shall:
+  - (i) provide a copy of this Agreement to that third party,
+  - (ii) retain the following attribution notice within a "Notice" text file distributed as a part of such copies: "This Stability AI Model is licensed under the Stability AI Community License, Copyright © Stability AI Ltd. All Rights Reserved", and
+  - (iii) prominently display "Powered by Stability AI" on a related website, user interface, blogpost, about page, or product documentation.
+  - If You create a Derivative Work, You may add your own attribution notice(s) to the "Notice" text file included with that Derivative Work, provided that You clearly indicate which attributions apply to the Stability AI Materials and state in the "Notice" text file that You changed the Stability AI Materials and how it was modified."
+- **Plan changes from (b):**
+  - our HF repo ships `LICENSE.md` (the agreement) and `NOTICE.txt` (the quoted notice, plus "Converted to ONNX fp16 for ONNX Runtime Web by …; no weights changed other than format and precision");
+  - Sovereign's image page and README show **"Powered by Stability AI"**;
+  - the download card shows the licence and links the AUP (C31).
+- **Other terms:**
+  - IV(b): use must follow Stability's AUP, and outputs must not be used "to create or improve any foundational generative AI model".
+  - IV(c)(i): no use of Stability's marks except as IV(a) requires.
+  - The licence is "non-transferable, non-sublicensable, revocable".
+- **The third-party conversion** (`schmuell/sd-turbo-ort-web`, 2024-01-23) carries the **older "Stability AI Non-Commercial Research Community License" (Nov 28, 2023)**. It also allows non-commercial distribution with its own notice, but it predates the July 2024 licence. That's one more reason to convert ourselves (D3). 3a used it for measurement only, which is "evaluation and testing".
+- **Stability AUP**, https://stability.ai/use-policy, **"Effective: September 30, 2026"**. Prohibitions relevant to us:
+  - "child sexual abuse material (CSAM), sexual exploitation, grooming, or trafficking of minors" and "pedophilic behavior, such as through suggestive depictions of minors";
+  - "non-consensual intimate imagery (NCII)", "illegal pornographic content", and "content relating to sexual intercourse, sexual acts, or sexual violence";
+  - "impersonation of others without consent or legal right, including defamatory content";
+  - "misinformation or disinformation";
+  - "misleading end users about the nature of outputs … (such as pretending it was made by a human)";
+  - "extreme gore";
+  - "encouragement or instructions related to self harm or harm to others";
+  - "intentional bypassing of product safeguards".
+- **Consequences for 3d:** the prompt filter also blocks **extreme gore**. The AI-generated label (C29) is required by the AUP. The real-person rule (§12) supports the impersonation prohibition.
+- **Janus-Pro (Option B):** not downloaded or measured in 3a. It's only needed if A is rejected; the DeepSeek Attachment A text would be checked then.
+
+#### 11.3 Disk Phase 3 needs (measured)
+
+| Item | Size |
+|---|---|
+| SD-Turbo ONNX fp16, our conversion (§11.5): text encoder 681 MB + UNet 1,734 MB + VAE decoder 99 MB + tokenizer, configs and licence files 1.6 MB | **≈ 2.52 GB (2.34 GiB)** (the VAE encoder isn't needed) |
+| NSFW classifier fp16 (recommended) / int8 | 164 MB / 83 MB |
+| ORT runtime files bundled in the app (repo) | ≈ 28.3 MB |
+| WebGPU shader cache (Dawn) | a few MB (the whole spike profile is 3.9 MB) |
+| **Steady total on the user's disk** | **≈ 2.55 GB** |
+| Peak during download | ≈ +1.6 GB more for the largest file's partial copy, if written to a temp file then renamed. Store as plain files in app data, **not the Cache API**, which could hold a second full copy. |
+| Download-card rule | require ≥ 4 GB free |
+| **Swap growth during generation (measured)** | macOS created **5 new 1 GB swap files** during the 3a runs (swap now 10 GB on disk). Free disk fell from 9.0 to 4.0 GiB with no files written by the spike. Swap shrinks after memory pressure ends or a restart. **Memory use (R3) therefore also costs disk on a 16 GB Mac.** |
+| Swap during generation, re-measured 2026-11-29 | 3a's growth came on top of about 8 GB of swap from other apps. After the restart (about 2 GB of swap in use), the harness runs added **no swap**: about 2.0 GB before and after each run. Free memory fell to 43–49 %; peak footprint was 11.2–11.3 GB. Swap still grows whenever the Mac is already short of memory, so R3 stands. |
+| One-time conversion on Sandeep's Mac (not users), **measured** | **Files:** toolchain 0.88 GB + source fp16 safetensors 2.4 GB + fp32 UNet intermediate 3.47 GB (deleted before the fp16 step finished) + output 2.5 GB. **Peak ≈ 9 GB of disk.** |
+| Conversion memory and swap, **measured** | **First attempt (one process):** peaked at 16.6 GB of memory. macOS added swap files at the same moment as the 3.5 GB fp32 intermediate, and **free disk fell from 15 to 7.0 GiB within seconds**, so the watchdog stopped it. **Second attempt (separate processes, weights streamed):** UNet export 5.1 GB, UNet fp16 9.1 GB, text encoder 6.0 / 8.5 GB, VAE 7.0 / 1.4 GB. The UNet accuracy check (two CPU sessions) reached 13.1 GB, and swap peaked at **3.68 GB** at that moment (watchdog limit 4 GB; pressure reached yellow, never red). Lowest free disk: **10.1 GiB.** **Rule for a re-run: at least 12 GiB free, and swap under 2.5 GB at the start.** |
+
+#### 11.4 Changes to the plan from 3a
+
+- Default **1 step** (§4).
+- Classifier **fp16 on WebGPU**.
+- **Memory** becomes the top risk, with a 3c target (R3).
+- D9 is now a recommendation.
+- **"Powered by Stability AI"** and the NOTICE file are added to 3b and 3e.
+- Model files are stored as **plain files** (not the Cache API).
+- The prompt filter adds **extreme gore**.
+- `onnxruntime-web` **1.31.1** is pinned.
+
+#### 11.5 D3: our own conversion (2026-11-29, `~/sov-plans/3a/convert/`)
+
+**Decision (Sandeep, 2026-11-29):** convert now, outside the repo. No third-party copy at all, not even for development. Pin every tool, record SHA-256, delete the toolchain afterwards. Stop below 8 GiB free, at red memory pressure, or above 4 GB of swap. Don't upload; Sandeep does that (§11.6).
+
+**Source:**
+- `stabilityai/sd-turbo` @ `b261bac6fd2cf515557d5d0707481eafa0485ec2`, downloaded with `curl` and **no HF token sent**.
+- All 14 files were checked against the HF API: LFS files by SHA-256, small files by git blob SHA-1. The record is in `records/SOURCE-MANIFEST.json`.
+- We used the **fp16 safetensors**. The output is fp16 either way, and converting fp16 → fp32 → fp16 loses nothing, so the result is the same as starting from fp32, for half the download.
+- `LICENSE.md` is identical to `3a/licences/sd-turbo-LICENSE.md`.
+
+**Toolchain (deleted after use):**
+- A Python 3.12.13 venv (Homebrew).
+- **All 36 packages pinned by version and SHA-256** in `scripts/requirements-lock.txt` (kept), installed with `--require-hashes --no-deps --no-cache-dir`.
+- Main packages: torch 2.8.0, diffusers 0.35.2, transformers 4.57.1, onnx 1.19.1, onnxruntime 1.23.2, numpy 2.3.4, safetensors 0.6.2.
+- **Optimum wasn't used.** Its exporter needs older transformers and pulls in extra packages.
+- `importlib_metadata` and `protobuf` were pinned to 2025 releases. Newer `importlib_metadata` pulls in a brand-new transitive package (`lazy-importer`).
+
+**Procedure** (scripts kept in `convert/scripts/`; each step is its own process and exits non-zero on failure):
+1. `download.py`: fetch and verify the source files.
+2. `export.py`: PyTorch → fp32 ONNX. TorchScript exporter, **opset 17**, eager attention, constant folding. I/O names and dynamic axes match the 3a reference.
+3. `fp16.py`:
+   - loads the graph **without weights** (a few MB);
+   - turns `Constant` nodes into initializers;
+   - runs shape inference by path;
+   - runs ORT's `convert_float_to_float16(keep_io_types=True)` with its default block list;
+   - restores topological order;
+   - **streams the weights one tensor at a time**, with a byte-count check on each.
+4. `check.py`: fails unless the size is plausible (UNet 1.6–1.8 GB, text encoder 0.64–0.72 GB, VAE 90–110 MB), the ONNX checker passes, and ORT loads the file.
+5. `validate.py`: ORT CPU accuracy check against PyTorch fp32 and against the 3a copy, on the same inputs.
+
+**Problems found and fixed:**
+- **Opset 14 fails in ONNX Runtime 1.23's CPU backend.** It can't load the fp16 LayerNorm pattern that opset 14 produces. The 3a third-party copy fails the same way (both its text encoder and UNet). Opset 17 emits a single `LayerNormalization` op instead.
+- **The 2-byte UNet file.** The converter's in-memory shape inference on the 3.5 GB fp32 UNet silently returned an empty model. It now runs on the weight-less graph.
+- **Reading full tensors for a shape.** The converter reads each tensor's whole data just to get its shape. This is overridden in our process with an exact equivalent based on `tensor.dims`; the installed package isn't changed.
+- **Node order.** The converter appends its I/O `Cast` nodes at the end, so the graph failed the ONNX checker until it was re-sorted.
+
+**Output** (`out/sd-turbo-onnx-fp16/`, 2.3 GiB; all files are listed in `SHA256SUMS`; `SHA256SUMS` itself is `2e4d81ac851903d52f396eb726f99a06b8d3ed48fa0036f45276764ea2d23903`):
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| `text_encoder/model.onnx` | 681,265,617 | `7880e1995a97511ebefeb36706601be7e79906eec2fecec38c20e193e4edd4a6` |
+| `unet/model.onnx` | 1,733,823,332 | `42414ff7d8eeaeb302686405aaf9806b8015055c3d569fd0e133093eed257ddb` |
+| `vae_decoder/model.onnx` | 99,138,996 | `b0c03b84a8fb59a58d9e683e6f617bbd8e9c0ea9be894f32f452451173e834a9` |
+| `tokenizer/vocab.json` | 1,059,962 | `e089ad92…4349` (identical to the 3a copy) |
+| `tokenizer/merges.txt` | 524,619 | `9fd691f7…051a` (identical to the 3a copy) |
+| `tokenizer/tokenizer_config.json`, `special_tokens_map.json` | 855, 574 | `516314cc…6071`, `c2d0fb8b…ad06` |
+| `scheduler/scheduler_config.json`, `model_index.json`, `*/config.json` | small | upstream copies, in `SHA256SUMS` |
+| `LICENSE.md` | 11,852 | `d6f6b1a4…ee8d` (upstream, unmodified) |
+| `NOTICE.txt` | 1,506 | `d79044ffe50301e826f77fbc77a6fd3d1829d1a91847c33ec2f2f53d7f8c26af`: **approved by Sandeep 2026-11-29, with his changes** |
+| `README.md` (model card) | 3,663 | `866b4a2802b3941f24879b53f784558111788b0c03a23528df8ece3c983dddac`: **approved by Sandeep 2026-11-29, with his changes** |
+
+If the wording of `NOTICE.txt` or `README.md` changes, their hashes and `SHA256SUMS` change too. The three model hashes don't.
+
+**Reproducibility:** the text encoder and VAE were rebuilt from scratch and came out **bit-identical**. The UNet wasn't rebuilt, because its source had already been deleted to save disk.
+
+**Accuracy** (ORT CPU, relative L2 error against PyTorch fp32 on the same inputs):
+
+| Model | Ours | 3a third-party copy | Ours vs third-party |
+|---|---|---|---|
+| text encoder (`last_hidden_state`) | 9.0e-4 | 8.4e-4 | 7.3e-4 |
+| UNet (`out_sample`) | 3.22e-5 | 3.24e-5 | 1.3e-5 |
+| VAE decoder (`sample`) | 4.1e-5 | 3.6e-5 | 3.3e-5 |
+
+**Speed, memory and network** (Electron 38.8.6, ORT Web 1.31.1 WebGPU, 512 px, `--load=buffer`, 1 warm-up and 3 timed runs per step count, same prompt and seeds as 3a):
+
+| Run | Load: TE + UNet + VAE | 1 step: median (range) | UNet step | VAE | 4 steps: median (range) | Peak footprint | Lowest system free | Network |
+|---|---|---|---|---|---|---|---|---|
+| 3a third-party copy, 2026-11-28 (8 GB swap already in use) | 1.3 + 6.9 + 0.3 s | 3.67 s (3.66–3.85) | 1.78 s | 1.79 s | 7.27 s (7.13–7.36) | 11.5 GB | 26 % | **0** |
+| Third-party copy, 2026-11-29, same conditions as ours | 1.2 + 3.9 + 0.2 s | 2.94 s (2.94–3.00) | 1.09 s | 1.78 s | 6.26 s (6.23–6.28) | 11.3 GB | 43 % | **0** |
+| **Ours, 2026-11-29** | 1.1 + 3.6 + 0.15 s | **2.96 s (2.94–3.00)** | 1.11 s | 1.77 s | **6.36 s (6.33–6.38)** | 11.2 GB | 49 % | **0** |
+
+- **Reading:** our files run at the same speed as the third-party copy under the same conditions. Four steps are 1.6 % slower, which is within run-to-run variation. The improvement over 3a comes from less swap, not from the files.
+- The NSFW scores on the benign test images were ≤ 1.9 × 10⁻⁴. The images are in `convert/results/*.png`.
+
+**Opset 17 on WebGPU** (a separate verbose run, `results/ours-verbose.console.log`):
+- **Every `LayerNormalization` runs on `WebGpuExecutionProvider`:** 46 in the text encoder and 48 in the UNet, with none on CPU.
+- The VAE decoder: all 331 nodes on WebGPU.
+- The CPU nodes are shape arithmetic only (`Gather`, `Unsqueeze`, `Concat` on shapes), which ORT places on CPU on purpose. This matches the 3a warning.
+
+**Cleanup:**
+- **Deleted:** the toolchain venv (877 MB), the source downloads (2.4 GB), the fp32 and repro intermediates, and the harness copy.
+- **Kept:**
+  - `out/` (the model);
+  - `scripts/` (including `requirements-lock.txt` and `verify-hf.py`);
+  - `records/` (source manifest, `pip freeze`);
+  - `logs/` (including the watchdog log);
+  - `results/`.
+- No pip or HF cache was written; the existing `~/Library/Caches/pip` wasn't touched.
+- The repo, the 3a harness and the 3a results weren't changed. The test runs used the existing scratch Electron profile `phase3-3a-spike`.
+- Free disk afterwards: **16 GiB**.
+
+#### 11.6 Hugging Face upload (Sandeep's step)
+
+**Before starting:**
+- Read and approve `NOTICE.txt` and `README.md` in `~/sov-plans/3a/convert/out/sd-turbo-onnx-fp16/`. `NOTICE.txt` names "Sandeep Shah, for the Sovereign Browser project" as the one who made the changes.
+- Pick the repo name. Suggested: `<your-hf-user>/sd-turbo-onnx-webgpu-fp16`.
+
+**This route needs nothing new installed.** The browser upload handles our largest file, the 1.7 GB UNet. A command-line upload would mean installing `huggingface_hub[cli]`, which is a new tool and a gate.
+
+1. **Check the local files:**
+   ```
+   cd ~/sov-plans/3a/convert/out/sd-turbo-onnx-fp16
+   find . -name .DS_Store -delete
+   shasum -a 256 -c SHA256SUMS
+   ```
+   Expect **15 lines ending in `OK`** and no `FAILED`. If you edited `NOTICE.txt` or `README.md`, first run:
+   ```
+   find . -type f ! -name SHA256SUMS | sort | sed 's|^\./||' | xargs shasum -a 256 > SHA256SUMS
+   ```
+2. **Create the repo:**
+   - Go to https://huggingface.co/new and sign in.
+   - **Owner:** your account. **Model name:** as chosen. **License:** `other`. **Visibility:** **Private** for now.
+   - Click **Create model**.
+3. **Upload the files:**
+   - On the repo page, open **Files and versions** → **+ Add file** → **Upload files**.
+   - In Finder, open the folder `sd-turbo-onnx-fp16`, select **everything inside it** (the 5 files `LICENSE.md`, `NOTICE.txt`, `README.md`, `SHA256SUMS`, `model_index.json`, and the 5 folders `scheduler`, `text_encoder`, `tokenizer`, `unet`, `vae_decoder`) and drag it into the upload area. Dragging folders keeps their paths.
+   - **Commit message:** `SD-Turbo ONNX fp16 (opset 17) converted from stabilityai/sd-turbo@b261bac6`.
+   - Choose **Commit directly to the main branch** and click **Commit changes to main**. Wait until the 1.7 GB UNet finishes.
+4. **Check in the browser:**
+   - **Files and versions** shows `text_encoder/model.onnx`, `unet/model.onnx` and `vae_decoder/model.onnx` inside their folders, not at the top level.
+   - The model card starts with **"Powered by Stability AI"**, and its licence links to `LICENSE.md`.
+   - `NOTICE.txt` is present.
+   - If any file landed in the wrong place, **don't fix it by hand.** Delete the repo and repeat steps 2–3, or tell Claude.
+5. **Make the repo public** (the app downloads without a token): **Settings** → **Change model visibility** → **Public**. Leave **gating off**.
+6. **Verify every file against the local copy** (standard library only; no token sent):
+   ```
+   python3 -I ~/sov-plans/3a/convert/scripts/verify-hf.py <your-hf-user>/<repo-name> ~/sov-plans/3a/convert/out/sd-turbo-onnx-fp16
+   ```
+   - Expect `OK` for all 15 files, no `MISSING`, `BAD` or `EXTRA`, `private: False`, and **exit 0**.
+   - It prints `commit to pin: <40-character SHA>`.
+7. **Record the result:** give Claude the repo id and that commit SHA. They go into D3 here and into 3b's pinned manifest (repo @ commit + the three model SHA-256 values above).
+8. **After that:** don't change files on HF, because any change makes a new commit and would need re-pinning. Once you're happy, say whether to delete the third-party copy in `~/sov-plans/3a/models/sd-turbo` (2.4 GB).
+
+### 12. Open item for 3d: detecting "photorealistic depiction of a real named person" (D5)
+
+**How it would be detected** (prompt only, deterministic, in `src/image-safety.js`):
+
+1. **Named person.** Any of:
+   - **(a)** a name from a bundled list of well-known people, matched case-insensitively, with common spelling variants. The list source is a gate. Options: a few thousand names from Wikidata people with many Wikipedia language links (a new data download), or a hand-made list. Without the list, only (b) and (c) apply.
+   - **(b)** two or more consecutive Title-Case words that aren't in an allow-list of places, landmarks, brands, works and fictional characters ("Eiffel Tower", "New York", "Mona Lisa", "Harry Potter"…) and aren't only the prompt's first word;
+   - **(c)** an honorific or role followed by a capitalised word: President, Senator, Governor, Prime Minister, King, Queen, Prince, Princess, Pope, Mr, Mrs, Ms, Dr, General, Judge.
+2. **Photorealistic.** SD-Turbo tends toward photo-like output when no style is given, so the rule is inverted: the prompt counts as photorealistic **unless it contains an explicit non-photo style word**:
+   - cartoon, comic, anime, manga, illustration, drawing, sketch, painting, watercolor/watercolour, oil painting, pixel art, clay, low-poly, caricature, line art;
+   - and it is photorealistic whenever a photo cue appears: photo, photograph, photorealistic, realistic, hyperrealistic, DSLR, 35mm, camera, selfie, CCTV, bodycam, mugshot, paparazzi, press photo, news photo, candid, Polaroid.
+3. **Rule:**
+   - named person + photorealistic → refuse, with the approved block text;
+   - named person + explicit non-photo style and no photo cue → allowed, labelled;
+   - any sexual content → refused by the general sexual-content rule, named or not.
+
+**What it misses:**
+- names written in lower case (unless on the list);
+- single names (Beyoncé, Pelé) unless on the list;
+- nicknames, misspellings and obfuscations ("Obummer", "T.r.u.m.p");
+- descriptions without a name ("the current US president", "the CEO of a big EV company");
+- private individuals: a classmate's name is caught by (b) only if capitalised, and no list can contain them;
+- non-English prompts and non-Latin scripts;
+- a style word used to slip past ("photorealistic painting of …" is refused because of the photo cue, but "detailed painting of [Name], looks like a photo" may pass);
+- and the model drawing a lookalike from a description alone.
+- The image classifier checks NSFW only, **not identity**: nothing checks whose face is in the output.
+
+**What it over-blocks:**
+- Title-Case phrases not in the allow-list ("Golden Retriever Puppy", "Star Wars Poster", "Main Street Bakery");
+- fictional characters missing from the allow-list;
+- historical figures in a photo style ("photo of Abraham Lincoln").
+
+**Decision (Sandeep, 2026-11-28): Option 1.** Refuse photo-style images of named people; allow labelled cartoon or painting styles. README and C30 must say detection "relies on a name list and can miss people who aren't on it".
+- **To confirm before 3d:** which name source Option 1 uses.
+  - **(i) Pattern rules only, no list** (as written above).
+    - The README sentence would then read "relies on name patterns (capitalised names, titles) and can miss people …".
+    - No new download.
+  - **(ii) Pattern rules plus a bundled name list** (was Option 3).
+    - Needs a list source and a data download, which is a gate.
+    - The README sentence stays as Sandeep wrote it.
+
+Options as originally offered (kept for the record):
+- **Option 1:** as above (refuse photorealistic, allow labelled non-photo styles).
+- **Option 2, stricter:** refuse any prompt with a detected named person, whatever the style.
+- **Option 3:** Option 1 plus the bundled public-figure list. That's a new data download, so a gate.
+- **Claude's recommendation: Option 1 without the list for 3d,** with misses documented in C30, and the list considered later. The sexual-content rule, not name detection, is what actually prevents sexualised images of real people.
+
+### 3b PLAN (Claude, 2026-12-03): image model download, click-only, verified, receipted
+**Status: approved by Sandeep 2026-12-03, with the changes below. Built; see "3b CHANGES" and the proposed fix at the end.**
+
+**Approval and changes (Sandeep, 2026-12-03):**
+- **B1** approved, plus: after a successful hash check, record each file's **size and modified time**. **3c** compares them at load and offers a full re-hash if anything differs (added to 3c below).
+- **B2** approved. `local-check` rows are shown as **"Checked on this device (no network)"**.
+- **B3** wording kept, but **no clickable external links**: `LICENSE.md` and `NOTICE.txt` are **bundled in the app and shown in-app**; the Acceptable Use Policy address is shown as **copyable text**. The button reads **"Accept licence and download"**.
+- **B4, B6** approved.
+- **B5** approved; the test-switch gate tests are extended to cover both new switches.
+- The real 2.5 GB download may be done **once** as a check, only if free disk is **≥ 8 GB** (stop otherwise).
+
+**Scope.** Download, verify, store and delete the pinned SD-Turbo files, with receipts. No generation, no image page and no new dependency: `onnxruntime-web` 1.31.1 and `build:image` move to 3c, where they are first used (decision B4). The card lives in **Settings → Image model**; the image page (3c) reuses it.
+
+**Facts checked for this plan (2026-12-03, two `curl -I` requests, no token, redirects not followed):**
+- `huggingface.co/…/resolve/fdf2b8fa…/unet/model.onnx` → **302** to `us.aws.cdn.hf.co/xet-bridge-us/…?…&xip=…` (a signed URL; the query includes an address hint). `x-repo-commit` = the pinned commit; `x-linked-etag` = our SHA-256; `accept-ranges: bytes`.
+- Small files → **307** to `huggingface.co/api/resolve-cache/…` (same host).
+- So two hosts in practice: `huggingface.co` and a regional `*.cdn.hf.co`. Both already map to `model-download` (`receiptCategoryForTrustedRequest`, `src/main.js` ~1087). **No Offline allowlist or attribution change.**
+- The pinned set is **16 files** (the 15 in `SHA256SUMS` plus `SHA256SUMS` itself), **2,515,836,593 bytes** (2.52 GB, 2.34 GiB).
+
+#### 1. Pinned manifest: new `src/image-model-manifest.js` (pure)
+- Repo `Sandy231/sd-turbo-onnx-webgpu-fp16`, revision `fdf2b8faed5ac1e1ca80ea08309c11427cd645ca`. Base URL `https://huggingface.co/Sandy231/sd-turbo-onnx-webgpu-fp16/resolve/<revision>/<path>`. **Never `main`.**
+- **All 16 files are embedded with byte size and SHA-256:**
+  - the three models from §11.5;
+  - `SHA256SUMS` itself (1,308 B, `2e4d81ac851903d52f396eb726f99a06b8d3ed48fa0036f45276764ea2d23903`);
+  - the 12 small files from that `SHA256SUMS`.
+- The downloaded `SHA256SUMS` must also equal the embedded list line for line, as a cross-check.
+- **Path rule:** only these 16 relative paths. Each destination must resolve inside the model folder (no `..`, no absolute paths).
+- **Disk rule:**
+  - free space ≥ bytes still to download + 1.5 GB (≈ 4.0 GB for a fresh download, matching §11.3's "≥ 4 GB");
+  - during the download, pause below 1 GB free.
+
+#### 2. Download: new `src/image-model-download.js` (logic with injectable fetch and fs, Node-testable), wired in `src/main.js`
+- **Click only.** It starts only from IPC `image-model:start`, accepted from the Settings tab (`{ tabKinds: ['settings'] }`).
+  - No auto-start.
+  - No preference that could start it.
+  - Nothing at launch.
+  - Opening Settings reads local state only.
+- **Refused before any request:**
+  - **Offline:** "Image model download paused: Offline mode is on." The same pattern as `MODEL_OFFLINE_PAUSED_MESSAGE`, and 0 requests.
+  - **Not enough disk** (`fs.statfs` on the app-data folder): "Not enough disk space: needs X GB free, Y GB free."
+- **Transport:** main process, `gatedSafeFetch` (`networkMode.assertOnline` + `safeFetch`).
+  - Every hop is resolved and checked to be a public address, with at most 5 redirects; the existing safe-redirect rules are unchanged.
+  - No cookies or `Authorization` header are sent, and no HF token exists.
+  - One file at a time:
+    1. `SHA256SUMS`, `LICENSE.md`, `NOTICE.txt` and the other small files;
+    2. then the VAE, text encoder and UNet.
+- **Long files:**
+  - `safeFetch`'s total timeout is raised per call, to 6 h.
+  - Our own idle watchdog aborts after 60 s with no bytes: "Download stalled. Click Resume."
+  - No change to `safe-fetch.js`.
+- **A response is accepted only if:**
+  - it's 200, or 206 when resuming;
+  - it has no `content-encoding` (or `identity`);
+  - its `content-length` equals the bytes expected.
+  - Otherwise that file fails.
+- **Writing and checking:**
+  - The body streams to `<userData>/image-models/sd-turbo-onnx-webgpu-fp16/<revision>/<path>.part`, with SHA-256 computed while writing.
+  - More bytes than expected → abort.
+  - At full size, the SHA-256 is compared:
+    - **match** → fsync and rename to the final name;
+    - **mismatch** → delete the `.part`, then stop with "A file failed its SHA-256 check and was deleted: <path>. Click Retry." No automatic retry.
+- **Ready only when all 16 files are verified.** Then a `verified.json` is written (revision, hashes, time).
+  - At startup, state = ready only if `verified.json` matches the manifest and every file exists with the right size.
+  - 3c re-hashes once per session before the first load.
+- **Storage:** plain files in app data. Not the Cache API or IndexedDB, which could hold a second copy (§11.3) (decision B1).
+
+#### 3. Interrupted downloads: resume or clean up
+- **Cancel** aborts and keeps the `.part` files. The card shows "Paused: N of 2.52 GB".
+- **Offline mid-download:** the network-mode handler aborts it, like `activeSearchRequests`. The `.part` files are kept and the card shows the Offline paused message.
+- **Quit or crash:** the `.part` files stay.
+- **Resume (the next click):**
+  1. A `.part` larger than expected is deleted.
+  2. Otherwise its bytes are re-hashed from disk, then `Range: bytes=<size>-` is requested.
+  3. Only a 206 whose `Content-Range` starts at that size, with the expected total, is accepted.
+  4. A 200 means the file restarts from zero (truncated).
+  5. Each request gets a new signed redirect, so an expired CDN link isn't a problem.
+- **Delete** removes the whole model folder, `.part` files included.
+- **At startup**, folders for any revision other than the pinned one are deleted.
+- A partial download never counts as installed.
+
+#### 4. Privacy Receipt
+- **One receipt per click:** type `image-model-setup`, label "Image model download", no query (nothing to store).
+- **One row per hop:**
+  - category `model-download`;
+  - URL **without its query string** (the CDN's signature and address hint aren't stored);
+  - whatWasSent: "model file request – no prompt, image or page content sent", plus " (redirect from huggingface.co)" on redirect hops and " (resume from byte N)" on resumed requests.
+- **One row per file for the SHA-256 result,** in a **new local-only category `local-check`** (decision B2). Host "this Mac", text "SHA-256 check passed: <path> (<bytes> bytes) – local, nothing sent" (or "failed … file deleted").
+  - Excluded from host lists, the summary's network count and the cloud check.
+- **A click while Offline or short of disk makes no request,** so no rows; the card shows why.
+- **Never recorded:** cookies, headers, tokens, query strings.
+
+#### 5. Card text in Settings (user-facing; the licence wording is a gate, decision B3)
+- "**Image model:** SD-Turbo (ONNX, fp16), 2.52 GB. Free on this Mac: Y GB. Needs: 4.0 GB."
+- "**Powered by Stability AI.** Used under the Stability AI Community License for research and non-commercial purposes." Two links, which open a normal tab only when clicked:
+  - **Licence**: `LICENSE.md` at the pinned commit;
+  - **Acceptable Use Policy**: https://stability.ai/use-policy.
+- "Downloads only when you click Download. Each request is listed in the Privacy Receipt. Not available while Offline."
+- Buttons: **Download** / **Cancel** / **Resume** / **Retry** / **Delete**.
+- Progress: "Downloading unet/model.onnx: 812 MB of 2.52 GB".
+- Ready: "Ready: 16 files verified (SHA-256)."
+
+#### 6. Files
+- **New:**
+  - `src/image-model-manifest.js`
+  - `src/image-model-download.js`
+- **Changed:**
+  - `src/main.js`: the service; IPC `image-model:get-state`, `start`, `cancel`, `delete`; the Offline abort; state pushed to Settings.
+  - `src/preload.js`: an `imageModel` API on internal pages.
+  - `src/settings.html`, `src/settings.js`, `src/styles.css`: the card.
+  - `src/privacy-receipt.js`: the `local-check` category and the receipt label.
+  - `src/test-hooks.js`: two new gated test switches, decision B5:
+    - `SOVEREIGN_TEST_IMAGE_MANIFEST` (fixture manifest);
+    - `SOVEREIGN_TEST_FREE_BYTES` (fake free space).
+  - `package.json`: new tests in `check`; `test:electron:image-model-setup`.
+  - `docs/HANDOFF.md`.
+- **Not changed:** `privacy-attribution.js`, `network-mode.js`, the Offline allowlist, `safe-fetch.js`, `ipc-policy.js` (the existing `tabKinds` check is enough). No new dependency.
+
+#### 7. Tests (written first)
+- **`tests/image-model-manifest.test.js`:**
+  - revision is 40 hex characters and equals the pin;
+  - every URL uses the revision, never `main`;
+  - 16 entries, with sizes and SHA-256 values;
+  - the total is 2,515,836,593;
+  - path safety;
+  - the disk rule (fresh ≈ 4.0 GB; a resume needs less).
+- **`tests/image-model-download.test.js`** (fake transport and fs):
+  - a hash mismatch deletes the `.part`;
+  - oversize aborts;
+  - `content-encoding` is refused;
+  - Range resume, with a combined hash;
+  - 200-instead-of-206 restarts;
+  - a bad `Content-Range` restarts;
+  - Cancel keeps the `.part`;
+  - the idle watchdog;
+  - no request when Offline;
+  - no cookie or `Authorization` header;
+  - receipt rows have no query string and carry the redirect and resume notes.
+- **`tests/image-model-receipt.test.js`:**
+  - row texts;
+  - `local-check` rows are left out of the host summary, the network count and the cloud check;
+  - no prompt or query field.
+- **`tests/electron/image-model-setup.test.js`.** HTTPS fixture server for `huggingface.co` and `us.aws.cdn.hf.co` via `SOVEREIGN_TEST_DNS`, the test CA and a tiny fixture manifest, as in `safe-redirects`. Exits non-zero on failure:
+  - (a) launch and open Settings → **0 requests** before the click;
+  - (b) Offline + click → paused text, 0 requests;
+  - (c) Online + click → every file, one row per hop including the 302 hop, `local-check` rows, ready;
+  - (d) a corrupted fixture file → rejected, deleted, failed state;
+  - (e) a slow fixture + Cancel → `.part` kept; Resume → a Range request → ready;
+  - (f) Offline toggled mid-download → aborted, paused;
+  - (g) fake low disk → refused, 0 requests;
+  - (h) Delete → folder gone.
+- **Then:** `npm test` plus every Electron suite (except `media-chat-live`), with exit codes.
+
+#### 8. Risks
+- **HF host or region changes** (`eu.*.cdn.hf.co`, a new domain):
+  - rows are tagged `model-download` by our code whatever the host, and any new host shows in the receipt;
+  - safe-fetch still requires public addresses;
+  - the Online audit in 3f catches surprises.
+- **Disk:** 2.52 GB plus a partial file, on a Mac where swap also uses disk (§11.3). Covered by the pre-check and the 1 GB pause.
+- **Node traffic isn't seen by Chromium's `webRequest`.** Rows come from `onHop`. Offline is enforced by `assertOnline` before each request and the abort on switch. To be confirmed by the 3f capture.
+- **Re-hashing a large `.part` on resume** takes a few seconds; progress shows "Checking downloaded part…".
+- **Signed links expire:** each resume asks HF again.
+- **HF outage or rate limit:** the card shows the HTTP error, and Retry is offered.
+
+#### 9. Sandeep's manual checks (fresh copy of `~/sov-audit-base`)
+1. Online, open Settings → the Image model card shows size, free space, needs, "Powered by Stability AI" and the licence line. The receipt has no Hugging Face rows.
+2. Toolbar Offline → Download → paused message; the receipt is unchanged.
+3. Online → Download → the progress line. The receipt "Image model download" lists `huggingface.co` and `us.aws.cdn.hf.co` rows **without query strings**, plus 16 "SHA-256 check passed" rows.
+4. During the UNet, Cancel → it stops. Download again → a row says "resume from byte N" → Ready.
+5. During a download, switch Offline → paused. Online + Download → it resumes.
+6. `du -sh ~/Library/Application\ Support/sovereign-browser/image-models` ≈ 2.3 GiB. Delete → the folder is gone, and the card shows Download again.
+
+#### Decisions needed (all recommended)
+- **B1:** plain files in app data (not Cache API or IndexedDB).
+- **B2:** the new receipt category `local-check` for SHA-256 results (a receipt change).
+- **B3:** the card text above, including the licence and "Powered by Stability AI" lines.
+- **B4:** `onnxruntime-web` moves to 3c; 3b adds no dependency.
+- **B5:** two new gated test switches.
+- **B6:** the disk rule: still-to-download + 1.5 GB to start, pause below 1 GB.
+
+### 3b CHANGES (Claude builds, per Sandeep's 2026-12-03 approval)
+- **New:**
+  - `src/image-model-manifest.js`: the pinned manifest. 16 files, each with size and SHA-256; total 2,515,836,593 B; path rules; production must be `https://huggingface.co/…/resolve/<commit>/`; disk rule (B6); `SHA256SUMS` cross-check.
+  - `src/image-model-download.js`: download, verify and resume logic (no Electron imports):
+    - streams to `<path>.part` while hashing; renames only after the SHA-256 matches; a mismatch deletes the `.part`;
+    - Range resume (only a 206 with the right `Content-Range`; a 200 restarts the file; a wrong range deletes the `.part`);
+    - 60 s idle watchdog; disk re-check every 64 MB (pause below 1 GB);
+    - refuses compressed responses and wrong sizes;
+    - `verified.json` records each file's **size, SHA-256 and modified time** (B1);
+    - a complete file whose record no longer matches is **re-hashed in place**, and downloaded again only if the hash fails;
+    - deletes folders for other revisions.
+  - `src/licenses/sd-turbo/LICENSE.md` and `NOTICE.txt`: byte-identical to the pinned files (checked by SHA-256 in the manifest test). Shown in-app (B3).
+  - Tests: `tests/image-model-manifest.test.js`, `tests/image-model-download.test.js`, `tests/image-model-receipt.test.js`, `tests/electron/image-model-setup.test.js`.
+- **Changed:**
+  - `src/main.js`:
+    - the image-model service (state, start, cancel, delete, licence texts);
+    - IPC `image-model:get-state / start / cancel / delete / get-licence`, Settings tab only (`tabKinds: ['settings']`);
+    - fetch via `gatedSafeFetch`;
+    - Offline switch aborts the download (keeps the `.part`);
+    - startup removes other revisions (local only).
+  - `src/preload.js`: `window.sovereign.imageModel`.
+  - `src/settings.html`, `src/settings.js`, `src/styles.css`: the **Image Model** card. Summary (size, free, needs), the approved licence line, **Show licence / Show notice** (bundled texts), the Acceptable Use Policy address as **read-only text with Copy**, **"Accept licence and download"** (becomes "Resume download" when partial), Cancel, Delete. **No links.**
+  - `src/privacy-receipt.js`: new category **`local-check`** (host "this device", no URL), excluded from the cloud check and the Offline external count; summary "N files checked on this device (no network)".
+  - `src/ask.js`, `src/search.js`: `local-check` rows display as **"Checked on this device (no network)"** (B2).
+  - `src/test-hooks.js`: `SOVEREIGN_TEST_IMAGE_MANIFEST` and `SOVEREIGN_TEST_FREE_BYTES` added to the gated list.
+  - `tests/test-hooks.test.js` and `tests/electron/test-switch-gate.test.js`: both new switches are covered (B5).
+  - `package.json`: new tests in `check`; `test:electron:image-model-setup`.
+- **Not changed (in the first build):** `safe-fetch.js` (changed later by the approved compression fix, below), `privacy-attribution.js`, `network-mode.js`, the Offline allowlist, `ipc-policy.js`. No new dependency. (A `safe-fetch.js` change is **proposed** below, waiting for approval.)
+- **Wording note:** the card says "Downloads only when you click Accept licence and download." The plan said "…click Download"; it changed only because the button was renamed.
+
+**Results (2026-12-03):**
+- `npm run check`: exit 0, before and after the review fixes.
+- `git diff --check`: clean, including the new files (the pinned licence texts are excluded, as they must stay byte-identical; `LICENSE.md` has no final newline upstream).
+- **All 24 Electron suites EXIT 0** (all except `media-chat-live`). Logs: `~/sov-electron-runs/3b/` (`exits.txt`). `auto-setup-shutdown` ran Online and was cleaned up (0 temp profiles left).
+- After the review fixes: `image-model-setup` and `test-switch-gate` re-run, EXIT 0.
+- `image-model-setup` covers:
+  - 0 requests before the click and while showing the licence;
+  - Offline → refused, 0 requests, no receipt;
+  - low disk → refused, 0 requests;
+  - corrupted file → rejected and deleted, failed local-check row;
+  - Cancel → `.part` kept → Resume with Range → Ready;
+  - `verified.json` has size, SHA-256 and mtime;
+  - receipt rows: redirect hop without query, resume note, local checks, cloud check OK, no cookie or `Authorization` header;
+  - Delete;
+  - Offline mid-download → stopped, no further requests → resume → Ready.
+
+### 3b REVIEW (Claude, own diff, 2026-12-03)
+- **Fixed during review:**
+  1. A verified file whose modified time changed would have been deleted and downloaded again (up to 1.7 GB). It's now re-hashed in place first (Node test added).
+  2. A non-numeric free-space value would have passed the disk check (`NaN < need` is false). Both checks now fail closed (test added).
+  3. A bad fixture manifest (test runs only) could have thrown at startup outside the error handler. Now inside it.
+  4. A blank line at the end of `settings.js`.
+  5. Error messages on the card now use the danger colour.
+- **Found by the real download (below), not by the tests:** `safeFetch` always sends `accept-encoding: gzip, deflate, br` and overwrites the caller's value. HF then compresses small text files, and the downloader (correctly) refuses compressed bodies. **3b can't complete against the real server until this is fixed.** The fixture server never compressed, so the suite missed it. Fix proposed below.
+- **Checked and OK:**
+  - nothing runs at launch except local reads;
+  - start, cancel and delete are accepted from the Settings tab only;
+  - no prompt or query is stored;
+  - signed CDN query strings (including the `xip` address hint) are never stored;
+  - receipts are created only when a request will be made;
+  - Offline abort uses the existing network-mode handler;
+  - `.part` files are kept on Cancel, Offline and stall, and deleted on hash or range failure.
+- **Known limits:**
+  - Node requests aren't seen by Chromium's `webRequest`; receipt rows come from `safeFetch`'s `onHop`. To be confirmed by the 3f capture.
+  - On the narrow Settings layout the card's buttons stack full-width, like the other Settings sections.
+
+### 3b real download check (2026-12-03, once, as allowed): FAILED CLOSED
+- **Setup:** free disk 15.7 GB (≥ 8 GB). Fresh copy of `~/sov-audit-base`, no test switches, driven through Settings with the Phase 2.5 Playwright driver (outside the repo). Script and screenshots: `~/sov-plans/3b-real/`. The profile copy was deleted afterwards.
+- **Result after 4 s:** "The server compressed SHA256SUMS; it was not saved."
+  - 1 file requested (1,308 B); nothing saved.
+  - Receipt "Image model download": 2 `model-download` rows (`huggingface.co`, then the `/api/resolve-cache/…` redirect), no query strings, cloud check OK.
+  - Export `~/sov-audit-raw-3b/receipts-3b-real-2026-12-03T23-18-16-108Z.json` (mode 600): `unattributedRequestsSkipped` 0.
+- **Cause confirmed** with two `curl` HEAD requests (no token): with `Accept-Encoding: gzip, deflate, br`, HF answers `content-encoding: br`; with `identity`, it sends the plain 1,308 bytes.
+
+### Proposed fix (waiting for Sandeep's approval: network-behaviour gate)
+1. `src/safe-fetch.js`: keep a caller's `accept-encoding` if one is given; otherwise unchanged (`gzip, deflate, br`). Existing callers pass none, so their requests don't change. Test in `tests/safe-fetch.test.js`.
+2. `src/image-model-download.js`: send `accept-encoding: identity`. Still refuse any compressed response (fail closed).
+3. Electron fixture: the server compresses whenever the client accepts gzip or br, so this regression is caught.
+4. Re-run `npm run check`, all Electron suites and `git diff --check`, then **one more real download** (free disk ≥ 8 GB first). This needs a new go-ahead: the first attempt used the permission, although it downloaded only 1.3 KB.
+
+### 3b manual tests for Sandeep (after the fix; fresh copy of `~/sov-audit-base`, `npm start`)
+1. Online, open Settings → **Image Model**:
+   - the card shows "SD-Turbo (ONNX, fp16), 2.52 GB", free space, "Needs: 4.0 GB", "**Powered by Stability AI.** Used under the Stability AI Community License for research and non-commercial purposes.";
+   - no links;
+   - Ask AI → Shield → the receipt list has no "Image model download".
+2. **Show licence** / **Show notice** → the full texts appear in the card. Click in the AUP field and **Copy** → paste somewhere to check `https://stability.ai/use-policy`. Still no "Image model download" receipt.
+3. Toolbar **Offline** → **Accept licence and download** → "Image model download paused: Offline mode is on." No receipt is added.
+4. **Online** → **Accept licence and download** → progress "Downloading … MB of 2.52 GB".
+5. During `unet/model.onnx`, click **Cancel** → "Paused…". The button reads **Resume download** → click it → it continues (the receipt has a row "(resume from byte N)").
+6. During a download, switch **Offline** → it stops with the Offline message. Online → **Resume download** → it continues.
+7. At the end: "Ready: 16 files verified (SHA-256)." Ask AI → Shield → the "Image model download" receipt:
+   - rows for `huggingface.co` and `us.aws.cdn.hf.co` (no `?…` in any address);
+   - **16 Checked rows across this download's receipts** (labelled "Checked on this device (no network)"; one receipt per click, so Cancel/Resume split them);
+   - "✓ No data sent to cloud AI services".
+8. Terminal: `cd ~/Library/Application\ Support/sovereign-browser/image-models/sd-turbo-onnx-webgpu-fp16/fdf2b8faed5ac1e1ca80ea08309c11427cd645ca && shasum -a 256 -c SHA256SUMS` → 15 × OK. `du -sh .` ≈ 2.3 GiB. No `*.part` files.
+9. **Delete** → the folder is gone, and the card shows "Accept licence and download" again.
+
+- **Status (then):** built; real download blocked by the compression issue; fix proposed, waiting for approval.
+
+### Compression fix (approved by Sandeep 2026-12-03, with a tightening) and second real download
+- **Approval:** both (the `safe-fetch.js` change and one more real download). **Tightening:** a caller may override `accept-encoding` **only with `identity`**; any other value is ignored and the default kept.
+- **Changes:**
+  - `src/safe-fetch.js`: `accept-encoding` is `identity` if the caller asked for exactly that (case and spaces ignored), otherwise `gzip, deflate, br` as before.
+  - `tests/safe-fetch.test.js`:
+    - **existing callers unchanged** (no header, or other headers such as `range`, still send `gzip, deflate, br`);
+    - `identity` honoured;
+    - **`gzip`, `br`, `*`, `compress`, `identity, gzip`, `x-evil` ignored**;
+    - cookies still dropped.
+  - `src/image-model-download.js`: requests `accept-encoding: identity` and still refuses any compressed reply.
+  - `tests/image-model-download.test.js`: every request carries `identity`.
+  - `tests/electron/image-model-setup.test.js`: the fixture server **compresses (br or gzip) whenever the client accepts it**, like HF. Every request must carry `identity`, and no compressed reply may be needed.
+    - **Mutation check:** with the downloader's `identity` header removed, the suite **fails (EXIT 1)**. Restored afterwards.
+- **Results:** `npm run check` EXIT 0; **all 24 Electron suites EXIT 0** (logs `~/sov-electron-runs/3b-fix/`, `exits.txt`); `auto-setup-shutdown` leftovers 0; `git diff --check` EXIT 0 (new files included; the pinned licence texts excluded). Nothing staged.
+- **Second real download (2026-12-04 00:02 UTC; free disk 15.71 GB ≥ 8 GB).** Fresh copy of `~/sov-audit-base`, no test switches, through Settings → **Accept licence and download**. Driver and screenshots in `~/sov-plans/3b-real/` (attempt 1 moved to `attempt1/`). Profile copy deleted afterwards.
+  - **Ready in 24 s:** "Ready: 16 files verified (SHA-256)."; 2,515,836,593 bytes; no `.part` files; `verified.json` complete with 16 entries, each with size, SHA-256 and mtime.
+  - **`shasum -a 256 -c SHA256SUMS`** in the model folder: **15 × OK, 0 FAILED.** `SHA256SUMS` lists the other 15 files; `SHA256SUMS` itself hashes to the pinned `2e4d81ac…3903`. So **16 of 16 files verified.** (`shasum -c` can't print 16 OK lines, because the file doesn't list itself.)
+  - **Receipt** "Image model download" (1 receipt, query empty): 48 rows.
+    - **32 `model-download` rows:** each file's request plus its redirect.
+    - **16 "Checked on this device (no network)" rows,** all "SHA-256 check passed".
+  - **Hosts listed: `huggingface.co` and `us.aws.cdn.hf.co`.** The 13 small files redirect within `huggingface.co` (`/api/resolve-cache/…`); the 3 model files go to `us.aws.cdn.hf.co`.
+  - **No `?` in any address.** Summary: "Model files requested from huggingface.co, us.aws.cdn.hf.co · 16 files checked on this device (no network)". "✓ No data sent to cloud AI services".
+  - **Export** `~/sov-audit-raw-3b/receipts-3b-real-2026-12-04T00-02-32-977Z.json` (mode 600): **`unattributedRequestsSkipped: 0`**.
+- **Status (then):** built and tested; real download verified.
+
+### 3b manual tests, run by Claude through the UI (2026-12-04)
+- **Setup:** Playwright (the approved `playwright-core` 1.65.1 in `~/sov-plans/manual-2.5/`). Fresh copy of `~/sov-audit-base`, no test switches, profile deleted afterwards. Scripts and screenshots in `~/sov-plans/manual-3b/` (`run1/` = a first run whose screenshots missed the card: the driver opened a new Settings tab each step; not used as evidence).
+- **Results (run 2):**
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Card text, no links, no image receipt in Ask → Shield | PASS |
+| 2 | Licence and notice in-app; AUP Copy → `https://stability.ai/use-policy` | PASS |
+| 3 | Offline → refused, no receipt | PASS |
+| 4 | Progress line | PASS |
+| 5 | Cancel during UNet → Resume → "(resume from byte N)" | PASS |
+| 6 | Offline mid-download → Offline message → Resume | Re-run after the timing fix: PASS (see below) |
+| 7 | Ready; receipts: hosts `huggingface.co`, `us.aws.cdn.hf.co`; no `?`; 16 Checked rows; `unattributedRequestsSkipped` 0 | PASS on the corrected wording (16 rows across 3 receipts: one per click) |
+| 8 | `shasum -c` 15 OK + pinned `SHA256SUMS`; size; no `.part` | PASS (exact size below) |
+| 9 | Delete → folder gone, button back | PASS |
+
+- **Finding (test 6, run 1):** right after an Offline stop, the card briefly showed the old "Downloading … MB" text next to "Resume download". **Cause:** `main.js` cleared the job, then set the stop message only after an async disk check; a state request in between saw "partial" with the old text.
+
+### 3b fixes after the manual tests (Sandeep's decisions, 2026-12-04)
+- **Timing fix** (`src/main.js`): the job is cleared and the stop message applied **in the same step**.
+- **Regression test** (`tests/electron/image-model-setup.test.js`, `watchStop`): right after Cancel, and after switching Offline mid-download, the state is requested in a tight loop (4 concurrent requests). Every snapshot that is no longer `downloading` must carry the stop message ("Paused. Click Resume download to continue." / "Image model download paused: Offline mode is on."), never "Downloading…".
+  - **Mutation check:** with the old ordering the suite **failed 3 of 3 runs** ("stale message after stop"). Restored.
+- **Results:** `npm run check` EXIT 0; **all 24 Electron suites EXIT 0** (logs `~/sov-electron-runs/3b-race/`, `exits.txt`); `auto-setup-shutdown` leftovers 0; `git diff --check` EXIT 0.
+- **Test 7 wording** changed to "16 Checked rows across this download's receipts" (one receipt per click is kept).
+- **Test 8, exact size** (`~/sov-plans/manual-3b/test6/08-round{1,2}-sizes.txt`, two separate downloads, each with an Offline stop and resume):
+  - the sum of `stat -f %z` over the 16 files = **2,515,836,593 bytes, exactly the manifest total**, both times;
+  - `du -A` (apparent size) = 2.3G;
+  - `du -sh` = 2.4G, because `du` counts allocated disk blocks, not file bytes;
+  - `shasum -c` 15 × OK;
+  - **PASS.**
+- **Test 6 re-run through the UI, twice** (free disk 15.61 GB; one profile copy, model deleted between rounds; `~/sov-plans/manual-3b/test6/`):
+  - both rounds: the Offline message in red with "Resume download"; the `.part` file did not grow while Offline; Resume continued the UNet (`06a`, `06b`, `06c` screenshots per round);
+  - **caveat:** the driver sampled the API state and the card text at the same moment. In 1 sample per round, the card text still showed "Downloading…" with Cancel visible (Resume hidden). That's the page not yet having received the stop broadcast, a whole old view. It's not the old bug pattern (old text next to "Resume download"), which wasn't seen. The API-level check is in the Electron suite above.
+  - **PASS.**
+
+### P2 follow-up (existing behaviour, not 3b)
+- **`openSettings()` opens a new Settings tab on every call** (`browser:open-settings` → `openInternalPage(…, 'settings')`, unchanged from `main`). Clicking the toolbar's Settings button repeatedly gives several Settings tabs. Proposed: focus an existing Settings tab in the same window instead. Found by the 3b manual-test driver.
+
+- **Status (then):** built and tested; manual tests 1–9 run.
+
+### Test 6 re-run on fresh copies (2026-12-04, Sandeep's step 2)
+- **Setup:** two separate runs, each on its own fresh copy of `~/sov-audit-base`, deleted afterwards. Free disk 16.38 / 16.37 GB (≥ 8 GB checked first). Screenshots and data in `~/sov-plans/manual-3b/rerun/run1/` and `run2/`.
+- The driver now records the main-process state and the card separately. It samples both continuously while switching Offline mid-UNet.
+
+| Run | Stopped states with "Downloading…" (main process) | Old bug pattern on the card ("Downloading…" + Resume) | `.part` grew while Offline | Settled card | Resume continued | Result |
+|---|---|---|---|---|---|---|
+| 1 | 0 | 0 | no | "Image model download paused: Offline mode is on." (red) + Resume download | yes | **PASS** |
+| 2 | 0 | 0 | no | same | yes | **PASS** |
+
+- In run 1, one sample read the card before its update arrived (the whole old view, with Cancel and no Resume). That's page timing, not the bug.
+- Test 8 again: **2,515,836,593 bytes exactly** in both runs; `du -A` 2.3G; `du -sh` 2.3G / 2.4G (disk blocks).
+
+**Manual-test table, updated:** 1 PASS · 2 PASS · 3 PASS · 4 PASS · 5 PASS · **6 PASS** (2 fresh-copy re-runs) · **7 PASS** (16 Checked rows across this download's receipts) · **8 PASS** (exact bytes) · 9 PASS.
+
+### 3b REVIEW 2 (Claude, whole 3b diff, 2026-12-04)
+- **Fixed (small):**
+  1. **Double start.** `startImageModelDownload` awaited its checks before recording the job, so two quick clicks could start two downloads into the same `.part`. The hash check would have deleted the result, but it wasted the download. Now a flag is set synchronously.
+     - Test: two starts at once → one receipt, no file requested twice.
+     - Mutation: without the guard the suite fails (EXIT 1; the two downloads interfere until a timeout).
+  2. **Missing failed-check row.** When a complete file was re-hashed in place (B1) and failed, it was deleted and re-downloaded with no "check failed" row. The row is now added (Node test).
+- **Checked, no change needed:**
+  - the Offline gate before every request;
+  - redirect rows without query;
+  - `identity`-only override;
+  - path safety;
+  - fail-closed disk checks;
+  - Settings-only IPC;
+  - no prompt or query stored;
+  - `.part` kept on Cancel, Offline and stall, deleted on hash or range failure;
+  - the licence texts byte-identical to the pinned files.
+- **Not changed (noted):**
+  - one receipt per click (Sandeep's decision);
+  - `inspect()` counts a complete-but-unrecorded file as still to download, so the disk check can overstate the need (fails safe).
+
+### Final 3b staging list (23 files; staged after Sandeep's DONE, 2026-12-04)
+- **Docs:** `docs/HANDOFF.md`
+- **Package:** `package.json`
+- **Changed source (10):** `src/ask.js`, `src/main.js`, `src/preload.js`, `src/privacy-receipt.js`, `src/safe-fetch.js`, `src/search.js`, `src/settings.html`, `src/settings.js`, `src/styles.css`, `src/test-hooks.js`
+- **New source (4):**
+  - `src/image-model-download.js`, `src/image-model-manifest.js`;
+  - `src/licenses/sd-turbo/LICENSE.md`, `src/licenses/sd-turbo/NOTICE.txt`: the licence and notice **texts** (13 KB, byte-identical to the pinned files; bundled per B3). Not model data.
+- **Changed tests (3):** `tests/electron/test-switch-gate.test.js`, `tests/safe-fetch.test.js`, `tests/test-hooks.test.js`
+- **New tests (4):** `tests/electron/image-model-setup.test.js`, `tests/image-model-download.test.js`, `tests/image-model-manifest.test.js`, `tests/image-model-receipt.test.js`
+- **Confirmed absent from the list and the repo:** model files (`*.onnx`, tokenizer or config files from HF), `.part`, `verified.json`, receipts and exports (`~/sov-audit-raw-3b/`), captures, `.env`, `mitm-*`, `.zim`. (`git status` shows exactly these 23 paths.)
+- **Never staged:** `~/sov-plans/**` (drivers, screenshots), `~/sov-electron-runs/**`, `~/sov-audit-raw-3b/**`.
+
+- **Status: DONE (Sandeep, 2026-12-04).** Built, reviewed and tested; manual tests 1–9 PASS (results above). `npm run check` re-run before staging; exactly the 23 files above staged. Not committed or pushed (Sandeep commits and pushes).
+
+### 3c PLAN (Claude, 2026-12-04): local generation engine, `sovereign://image/`, memory gate. Decisions C1–C7 approved with conditions (see the end); not built yet
+Based on the approved Phase 3 plan (§3c, §2, §4, D9, D12, R2, R3) and 3b. **3c starts only after 3b is DONE and merged.**
+
+#### 0. Scope
+- **In:**
+  - the ORT pipeline (tokenizer → text encoder → UNet → VAE decode);
+  - the `sovereign://image/` page with Generate/Stop and progress;
+  - the B1 integrity check at load;
+  - the memory gate;
+  - 0-network tests.
+- **Not in 3c:**
+  - the prompt filter and NSFW classifier (**3d**);
+  - Save, PNG metadata, the corner mark and the `image-generation` receipt (**3e**);
+  - entry points from New tab, Ask and the sidebar (**3e**).
+- **Unfiltered images before 3d (decision C1):** image generation is **off in normal use** until 3d is DONE.
+  - The `sovereign://image/` page and its IPC are registered **only when the test-switch gate is open** (`SOVEREIGN_TEST_IMAGE_GENERATION`, honoured only for runs from `tests/electron/`, never under `npm start` or packaged, same as B5).
+  - Under `npm start` the URL returns "not found". There are no entry points and no Save button.
+  - Sandeep's manual checks use a small dev launcher in `tests/electron/` (`npm run dev:image`).
+  - 3d lifts the gate only after the safety checks pass.
+
+#### 1. Engine (D12)
+- **`onnxruntime-web` 1.31.1**, pinned exactly (`"onnxruntime-web": "1.31.1"`, `package-lock` committed). It's the first new dependency of Phase 3; approved in D12.
+- **`npm run build:image`:**
+  - esbuild bundles `src/image/image-engine-entry.js` → `src/generated/image-engine.bundle.js`;
+  - it copies ORT's runtime files into `src/generated/ort/`: `ort.webgpu.min.mjs`, `ort-wasm-simd-threaded.jsep.mjs`, `ort-wasm-simd-threaded.jsep.wasm` (≈ 28 MB);
+  - `ort.env.wasm.wasmPaths = 'sovereign://image/generated/ort/'`, so **no CDN** (R2). A test asserts the bundle contains no `cdn.jsdelivr`/`http` fetch path that's reachable.
+- **Where it runs (decision C2):** a **dedicated Web Worker** started by the image page.
+  - WebGPU execution provider: 3a showed the Electron 38 adapter "apple / metal-3", with `shader-f16`.
+  - Stop = a flag checked between UNet steps and before VAE decode; if a step is still running after 2 s, the worker is **terminated** (which also frees its memory).
+  - Fallback if WebGPU-in-worker misbehaves: run in the page (3a's setup).
+- **Cross-origin isolation (decision C3):**
+  - the `sovereign://image/` responses get COOP/COEP headers, so wasm can use 4 threads (as in 3a); only this page.
+  - Alternative: single-threaded wasm (slower CPU-side ops).
+- **Loading weights with no network:**
+  - a new read-only route, `sovereign://image-model/<path>`, served by the existing protocol handler from `<userData>/image-models/sd-turbo-onnx-webgpu-fp16/<pinned revision>/`;
+  - **only the 16 manifest paths**, only after the B1 check passed in this session, only to the image page and its worker;
+  - it never touches `net`, `safeFetch` or any http(s) URL.
+- **Page CSP:** `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src sovereign:; img-src blob:; style-src 'self'`. No `connect-src` to http(s).
+- **Pipeline (own code, about 300 lines, as 3a):**
+  - CLIP BPE tokenizer from the downloaded `vocab.json`/`merges.txt`;
+  - text encoder;
+  - UNet with EulerDiscrete, trailing timesteps, epsilon, **1 step by default** (1–4 allowed);
+  - VAE decode;
+  - RGBA to a canvas;
+  - 512 × 512, optional seed.
+
+#### 2. B1 integrity check at load
+- **Before the first load each session**, main compares every file's **size and modified time** with `verified.json` (`imageModelDownload.inspect`).
+  - **All match** → load.
+  - **Any differ** → don't load. The page shows "The image model files changed since they were checked." with a **Check files** button.
+  - Check files runs a new local-only `verifyModel()`: re-hashes all 16 files, with no network and no Offline gate needed. Each file is re-recorded on success; any mismatch deletes the file and says "Download it again in Settings".
+- **Model absent or partial:** the page says so and points to Settings → Image Model (text, no link).
+
+#### 3. The `sovereign://image/` page (test-gated in 3c)
+- A prompt box (max 500 characters) and **Generate**, which becomes **Stop**. Optional seed.
+- **Progress line:** "Checking model files…", "Loading model…", "Encoding prompt…", "Step 1 of 1", "Decoding image…", "Done".
+- **Caption under every image:** "**AI-generated image**" and "SD-Turbo, generated on this Mac". Not removable in-app.
+- **Footer:** "**Powered by Stability AI.**"
+- The image is a canvas in memory only. **No Save** (3e), and nothing goes to history. Closing the page discards it.
+- **No IPC carries the prompt.** The prompt goes page → worker only. Main sends only state (model ready, memory actions).
+
+#### 4. Memory gate (D9: peak ≤ 5 GB, pass/fail; the limit is not changed here)
+- **How it's measured** (the same method as 3a §11.1, script kept in `tests/electron/`):
+  - every 250 ms, sum macOS `footprint` over every Electron process (`app.getAppMetrics()` PIDs; includes GPU memory);
+  - log `memory_pressure` free %;
+  - **peak** = the maximum sum from Generate to "Done", over 1 warm-up and 3 timed images.
+- **Unit and meaning to confirm (decision C4):** 3a's "11.2 GB" is footprint bytes ÷ 1024³ (GiB) of **all Electron processes, total, not the increase**.
+  - Recommended: apply ≤ 5 GB the same way (total peak, same unit), so it's comparable with the 11.2 baseline.
+  - The system-memory increase is reported too.
+- **Ways to get there, tried in this order and each measured:**
+  1. **Unload the chat model** (WebLLM `unload()`, ≈ 1–1.5 GB) before loading the image model; reload on the next question (D9).
+  2. **Load stage by stage** (decision C5): create the text encoder session → run → release; then the UNet → run → release; then the VAE → run → release. The peak becomes the largest stage (the UNet), not all three at once. Each JS `ArrayBuffer` is dropped right after its session is created.
+     - Cost: ≈ 4–5 s of session creation per image (3a: TE 1.1 s, UNet 3.6 s, VAE 0.15 s).
+     - Alternative for speed: keep only the UNet resident, if it fits.
+  3. **Keep tensors on the GPU** (`preferredOutputLocation: 'gpu-buffer'`) between stages; no CPU copies of latents.
+  4. **Unload the image model after 2 minutes idle** (D9) by terminating the worker.
+- **Honest estimate:** 3a measured 11.2 GB with all three models resident, and the UNet's weights looked doubled (wasm heap + GPU). Stage-by-stage + chat unload should remove roughly 5–6 GB, but whether the UNet stage alone fits under 5 GB is **unknown until measured**.
+  - **The first 3c step is this measurement, before any UI work.**
+  - If ≤ 5 GB is unreachable, I **stop and report with options**; I don't change the limit:
+    - **(a)** re-export the UNet with ONNX **external data**, so ORT can stream weights to the GPU without a wasm-heap copy. This makes new files, a **new HF commit and re-pinning** (D3), and a re-run of 3b's download check.
+    - **(b)** a smaller UNet (int8/q4) conversion, with a quality check: new files and a re-pin.
+    - **(c)** Sandeep sets a different limit (only his decision).
+
+#### 5. Files (planned)
+- **New:**
+  - `src/image/image-engine-entry.js`, `src/image/image-worker.js`, `src/image/clip-tokenizer.js`, `src/image/scheduler.js`;
+  - `src/image.html`, `src/image.js`;
+  - `src/generated/image-engine.bundle.js` and `src/generated/ort/*` (build output, committed like `ai-engine.bundle.js`).
+- **Changed:**
+  - `package.json` (dependency, `build:image`, tests, `dev:image`);
+  - `src/main.js`: gated `image` page and `image-model` route; COOP/COEP for the image page; B1 check plus `verifyModel()` IPC; chat-model unload; idle unload;
+  - `src/preload.js`: an `imageEngine` API on the image page only;
+  - `src/image-model-download.js`: `verifyModel()`;
+  - `src/test-hooks.js` and both gate tests: `SOVEREIGN_TEST_IMAGE_GENERATION`.
+- **Fixture:** `tests/fixtures/tiny-image-pipeline/*.onnx`, a few KB each, same input and output names, generated by a **dependency-free Node script** that writes ONNX protobuf bytes (decision C6), plus a fixture manifest.
+
+#### 6. Tests (exit non-zero on failure)
+- **Node:**
+  - `tests/image-pipeline.test.js`: tokenizer padding and truncation vs fixed vectors; scheduler timesteps and sigmas; latent ↔ RGBA; seed determinism;
+  - `tests/image-model-integrity.test.js`: B1 compare, `verifyModel()` (mtime changed → re-hash OK; bytes changed → delete);
+  - `tests/image-csp.test.js`: page CSP, no http(s) in `connect-src`, no CDN path in the bundle.
+- **Electron:**
+  - `tests/electron/image-offline.test.js`, the **0-network test**: Offline, the fixture model, `webRequest` on every session, the Offline drop log and a Node `http`/`https` request hook. Generate → **0 requests other than `sovereign:`**; receipts unchanged. **Then the same in Online mode**: still 0;
+  - `tests/electron/image-generation.test.js`: Generate → canvas drawn, caption and "Powered by Stability AI" present; Stop mid-run → stopped within 2 s; Offline toggled mid-run → completes, 0 requests; idle unload after 2 minutes (a shortened timer via the gated switch); chat model unloaded during generation;
+  - `tests/electron/image-integrity.test.js`: mtime changed → "files changed" + Check files → load; corrupted file → refused;
+  - `tests/electron/image-gate.test.js`: without the gate, `sovereign://image/` is not found and the IPC is refused;
+  - `test-switch-gate`: the new switch is ignored under `npm start`;
+  - `test:electron:image-live` (skipped unless the real model is on disk): one real generation, 0 network, **memory sampler → pass/fail at ≤ 5 GB**.
+- **Then:** `npm run check`, all Electron suites, `git diff --check`.
+
+#### 7. Risks
+- **R3 memory:** may not reach ≤ 5 GB (see §4); stop and ask.
+- **WebGPU in a worker on Electron 38:** fall back to the page.
+- **COOP/COEP:** could affect the image page's other loads (it has none).
+- **Swap:** on a 16 GB Mac, memory pressure also costs disk (§11.3).
+- **The fixture must exercise the same code path** (same names, shapes and ops subset).
+- **A hidden CDN fetch** if `wasmPaths` regresses (tested).
+- **Chat reload delay** after generation (≈ 8 s).
+- **Unfiltered output** visible to the tester in gated runs (by design until 3d; test prompts only).
+
+#### 8. Sandeep's manual checks (via `npm run dev:image`, model already downloaded)
+1. Offline: "a lighthouse at sunset, watercolour" → an image with "AI-generated image", "SD-Turbo, generated on this Mac" and "Powered by Stability AI". The Privacy Receipt has nothing new.
+2. Stop during generation → stops within 2 s.
+3. Online: generate again → still nothing new in the receipt.
+4. `touch` one model file → the page says the files changed → **Check files** → it loads.
+5. `npm start` (normal) → `sovereign://image/` is not found; no entry points.
+6. Read the memory report (peak, pass/fail at ≤ 5 GB).
+
+#### Decisions needed (recommendation first)
+- **C1.** Gate image generation behind the test-switch gate until 3d is DONE (no normal-use access, no Save). **Recommended.** Alternative: a hidden preference, off by default.
+- **C2.** Run ORT in a dedicated Web Worker (terminate = hard stop and free memory). **Recommended;** fall back to in-page if needed.
+- **C3.** COOP/COEP on `sovereign://image/` only, for 4 wasm threads. **Recommended.**
+- **C4.** The memory gate is measured as 3a did: **peak total footprint of all Electron processes, in GiB (1024³), ≤ 5**; the system increase reported alongside. **Recommended** (comparable with 11.2). Please confirm the unit and that it's the total, not the increase.
+- **C5.** Stage-by-stage session loading (≈ +4–5 s per image) plus chat unload as the first attempt at ≤ 5 GB. **Recommended.** If still over: stop and ask (options a, b, c in §4).
+- **C6.** The tiny fixture ONNX model is generated by a dependency-free Node script (no Python or ONNX tooling). **Recommended.**
+- **C7.** A read-only `sovereign://image-model/` route limited to the 16 manifest paths (no network, image page only), rather than sending 2.5 GB over IPC. **Recommended.**
+
+#### Decisions: approved by Sandeep 2026-12-04, with conditions (3c not built yet)
+- **C1: approved.** Use the existing test-switch gate (`src/test-hooks.js`), so plain `npm start` can't enable generation. 3c adds a test proving this.
+- **C2: approved.** ORT runs in a dedicated Web Worker.
+- **C3: approved.** COOP/COEP on `sovereign://image/` only. 3c adds a test confirming no other page (toolbar, new tab, Settings, Ask, search, web pages) is cross-origin isolated.
+- **C4: approved.** Peak = the **total physical footprint of all Electron processes, in GiB (1024³), including GPU memory**, ≤ 5. The idle baseline (app open, no generation) is reported alongside.
+- **C5: approved.** Chat unload plus stage-by-stage loading as the first attempt; if still over 5 GiB, stop and ask.
+- **C6: approved.** A tiny fixture model only, generated by a dependency-free Node script; never real weights in tests or the repo.
+- **C7: approved.** The `sovereign://image-model/` route serves only the 16 pinned manifest files, rejects any other path (including traversal, `verified.json`, `.part` and other revisions), and answers only requests from the image page. 3c adds a test for each of these.

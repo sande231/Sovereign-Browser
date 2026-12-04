@@ -26,6 +26,8 @@ const VALID_CATEGORIES = new Set([
   'source-page',
   'image',
   'model-download',
+  // Phase 3b: a check done on this device (SHA-256), not a network request.
+  'local-check',
   'permission',
   'blocked',
   'sensitive',
@@ -77,8 +79,8 @@ function cloudHostMatch(host) {
 }
 
 function cloudCheck(entries) {
-  // Permission entries record a site's request, not a network request made by Sovereign.
-  const matches = [...new Set(entries.filter(entry => entry.category !== 'permission').map(entry => cloudHostMatch(entry.host)).filter(Boolean))];
+  // Permission and local-check entries are not network requests made by Sovereign.
+  const matches = [...new Set(entries.filter(entry => !['permission', 'local-check'].includes(entry.category)).map(entry => cloudHostMatch(entry.host)).filter(Boolean))];
   if (matches.length > 0) {
     return {
       ok: false,
@@ -135,7 +137,7 @@ function buildSummary(receipt) {
   const entries = allEntries.filter(entry => entry.category !== 'blocked');
   if (receipt.offline) {
     // Computed, never hard-coded: a leak must show up as a non-zero count.
-    const external = entries.filter(entry => !['permission', 'locked'].includes(entry.category) && !entry.localKnowledge).length;
+    const external = entries.filter(entry => !['permission', 'locked', 'local-check'].includes(entry.category) && !entry.localKnowledge).length;
     const blockedCount = blockedEntries.reduce((total, entry) => total + (Number(entry.count) || 1), 0);
     const head = [`Offline: ${external} external request${external === 1 ? '' : 's'}`];
     if (blockedCount > 0) head.push(`${blockedCount} blocked (offline mode)`);
@@ -174,6 +176,10 @@ function summaryParts(receipt) {
   }
   if (modelHosts.length > 0) {
     parts.push(`Model files requested from ${modelHosts.join(', ')}`);
+  }
+  const localChecks = entries.filter(entry => entry.category === 'local-check').length;
+  if (localChecks > 0) {
+    parts.push(`${localChecks} file${localChecks === 1 ? '' : 's'} checked on this device (no network)`);
   }
   if (otherHosts.length > 0) {
     parts.push(`Other trusted-app requests: ${otherHosts.join(', ')}`);
@@ -287,14 +293,14 @@ function addEntry(receiptId, details = {}) {
   }
   const topic = category === 'sensitive' ? safeString(details.topic, 160) : '';
   // Refused requests keep the origin only: the path or query can hold the question.
-  let url = ['sensitive', 'locked'].includes(category) ? originOnly(details.url) : cleanUrl(details.url);
+  let url = ['sensitive', 'locked'].includes(category) ? originOnly(details.url) : category === 'local-check' ? '' : cleanUrl(details.url);
   if (category === 'local-knowledge' && url) { const parsed = new URL(url); parsed.search = ''; url = parsed.href; }
   const localKnowledge = category === 'local-knowledge' && isKnowledgeLocal(url);
   const entry = {
     timestamp: timestamp(),
     category,
     method: safeString(details.method || 'GET', 12).toUpperCase() || 'GET',
-    host: localKnowledge ? 'local (Kiwix, 127.0.0.1)' : hostFromUrl(url),
+    host: localKnowledge ? 'local (Kiwix, 127.0.0.1)' : category === 'local-check' ? 'this device' : hostFromUrl(url),
     ...(category === 'local-knowledge' ? { localKnowledge } : {}),
     url,
     ...(category === 'sensitive' ? { topic } : {}),

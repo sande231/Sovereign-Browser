@@ -1,0 +1,25 @@
+NOTICE
+
+1. Attribution that applies to the Stability AI Materials (required by Section 4(a)(ii) of the
+   Stability AI Community License Agreement, quoted verbatim):
+
+This Stability AI Model is licensed under the Stability AI Community License, Copyright ©  Stability AI Ltd. All Rights Reserved
+
+2. This repository is a Derivative Work. The attribution in section 1 applies to the Stability AI
+   Materials. The statement below is our own and applies only to the changes described in it.
+
+Changed by: Sandeep Shah (github.com/sande231), for the Sovereign Browser project (github.com/sande231/Sovereign-Browser), November 2026.
+
+What was changed and how:
+- Source: stabilityai/sd-turbo, revision b261bac6fd2cf515557d5d0707481eafa0485ec2
+  (text_encoder/model.fp16.safetensors, unet/diffusion_pytorch_model.fp16.safetensors,
+  vae/diffusion_pytorch_model.fp16.safetensors).
+- The text encoder, UNet and VAE decoder were converted from PyTorch safetensors to ONNX
+  (opset 17) for ONNX Runtime Web on WebGPU. The VAE encoder and safety checker are not included.
+- Weights: the float16 weights were loaded as float32 for export and stored again as float16.
+  Inputs and outputs are float32. Some layouts were rearranged for ONNX (for example, transposed
+  matrix weights and folded constants).
+- No training, fine-tuning, merging or other change to the weights was made beyond format and
+  precision.
+- The tokenizer, scheduler and config files and LICENSE.md are unmodified copies from the same
+  revision.

@@ -2871,3 +2871,32 @@ button:disabled {
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+
+/* Phase 3b: image model licence and notice, shown in Settings. */
+.image-model-text {
+  max-height: 280px;
+  overflow: auto;
+  margin: 12px 0 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.image-model-aup {
+  align-items: center;
+}
+
+.image-model-aup input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+#image-model-status.error {
+  color: var(--danger);
+}
