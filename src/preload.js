@@ -82,7 +82,17 @@ contextBridge.exposeInMainWorld('sovereign', {
     },
     extractActivePageText: () => ipcRenderer.invoke('ai:extract-active-page-text'),
     updateTabState: (tabId, patch) => ipcRenderer.send('ai:update-tab-state', tabId, patch),
-    getNetworkLog: () => ipcRenderer.invoke('ai:get-network-log')
+    getNetworkLog: () => ipcRenderer.invoke('ai:get-network-log'),
+    // Phase 3c: the main process asks chat pages to unload their model before image generation.
+    onReleaseModel: handler => {
+      const listener = async (_event, requestId) => {
+        let result = {};
+        try { result = (await handler()) || {}; } catch { result = {}; }
+        ipcRenderer.send('ai:model-released', requestId, { busy: result.busy === true, unloaded: result.unloaded === true });
+      };
+      ipcRenderer.on('ai:release-model', listener);
+      return () => ipcRenderer.removeListener('ai:release-model', listener);
+    }
   },
   knowledge: {
     status: () => ipcRenderer.invoke('knowledge:status'),
@@ -204,6 +214,14 @@ contextBridge.exposeInMainWorld('sovereign', {
       return () => ipcRenderer.removeListener('bookmarks:state', listener);
     }
   },
+  // Phase 3c: only the image page gets this (gated in main; the prompt is never sent over IPC).
+  ...(location.host === 'image' ? {
+    imageEngine: {
+      // Only whether the page's model is still loaded (for the memory check); never the prompt.
+      prepare: options => ipcRenderer.invoke('image-engine:prepare', { modelLoaded: options?.modelLoaded === true }),
+      checkFiles: () => ipcRenderer.invoke('image-engine:check-files')
+    }
+  } : {}),
   downloads: {
     getState: () => ipcRenderer.invoke('downloads:get-state'),
     downloadUrl: url => ipcRenderer.invoke('downloads:download-url', url),

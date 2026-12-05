@@ -204,7 +204,7 @@ The Electron suites open real app windows with a throwaway profile. `test:electr
 
 **Done:** Phase 0 (browser, local AI, receipt), Phase 1 (Offline mode, sensitive-topic guard), Phase 2 (local knowledge with Kiwix, answer trust labels). Fresh privacy audits of the current build (Online, Offline, sensitive chat, Kiwix) are done ([docs/audits/](docs/audits/)). Still pending: tests with the full Set A collections.
 
-- **Phase 3:** local image generation on the laptop, starting with a feasibility test.
+- **Phase 3:** local image generation on the laptop, starting with a feasibility test. In development and off in normal use until its safety checks are done. **Memory:** making one image (SD-Turbo, 512 × 512) uses up to about 7 GB of memory in total for the app (measured 6.2–6.4 GB on a 16 GB Mac with Chrome and VS Code open), and the app refuses to start an image when macOS reports less than 5 GB free; a 16 GB Mac is the practical minimum.
 - **Phase 4:** integrate a fine-tuned, citation-faithful model (MLC conversion) and choose the model size. A dataset-collection mode exists in this repository (`src/dataset-collection.js`). LoRA fine-tuning of Llama 3.2 1B for citation faithfulness is in progress outside this repository. No fine-tuned model is used by the app yet.
 - **Phase 5:** claim-level faithfulness evaluation, multi-seed runs, repeated privacy audits on more machines and networks, and a paper submission.
 

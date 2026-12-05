@@ -3363,3 +3363,13 @@ window.sovereign.network.getState()
   .catch(error => {
     setStatus(`Could not initialize Ask AI: ${error.message}`, true);
   });
+
+// Phase 3c (D9): free the chat model's memory before an image is generated. It reloads with the
+// next question. While an answer is being written, the image page is told to wait instead.
+window.sovereign.ai.onReleaseModel?.(async () => {
+  if (running) return { busy: true };
+  if (!engineLoaded) return { unloaded: false };
+  await getEngineApi().unload?.();
+  engineLoaded = false;
+  return { unloaded: true };
+});

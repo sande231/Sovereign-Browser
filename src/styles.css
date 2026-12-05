@@ -2900,3 +2900,59 @@ button:disabled {
 #image-model-status.error {
   color: var(--danger);
 }
+
+/* Phase 3c: image page (test-gated). */
+.image-label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.image-prompt {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--line, #d5d0c4);
+  border-radius: 8px;
+  background: var(--surface, transparent);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.image-options {
+  margin-top: 10px;
+}
+
+.image-seed {
+  width: 9em;
+}
+
+.image-result {
+  margin: 18px 0 0;
+}
+
+.image-result canvas {
+  display: block;
+  width: 100%;
+  max-width: 512px;
+  height: auto;
+  border-radius: 8px;
+}
+
+.image-result figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  color: var(--text);
+}
+
+.image-result figcaption span,
+.image-footer {
+  color: var(--muted);
+}
+
+.image-footer {
+  margin-top: 24px;
+}
