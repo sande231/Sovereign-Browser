@@ -71,7 +71,8 @@ async function writeRecord(dir, record) {
 async function statOrNull(file) { try { return await fsp.stat(file); } catch { return null; } }
 
 // A file counts as verified only if its record matches the manifest hash and the file on disk
-// still has the recorded size and modified time (B1). 3c re-hashes before loading.
+// still has the recorded size and modified time (B1). 3c checks this before loading; if it
+// fails, "Check files" (verifyModel) re-hashes.
 function recordMatches(entry, file, stat) {
   return Boolean(entry && stat && entry.sha256 === file.sha256 && entry.bytes === file.bytes &&
     stat.size === file.bytes && Math.abs(stat.mtimeMs - entry.mtimeMs) < 1);
@@ -293,7 +294,38 @@ async function downloadModel({ rootDir, manifest, fetchFile, freeBytes, isOfflin
   return inspect({ rootDir, manifest });
 }
 
+// Phase 3c "Check files": re-hashes every pinned file on this device (no network). Matching files
+// are re-recorded with their current size and modified time; a file that fails is deleted.
+async function verifyModel({ rootDir, manifest, signal, onProgress = () => {} }) {
+  const dir = modelDir(rootDir, manifest);
+  const record = (await readRecord(dir, manifest)) || { modelId: manifest.modelId, repo: manifest.repo, revision: manifest.revision, files: {} };
+  record.complete = false;
+  const failed = [], missing = [];
+  let checkedBytes = 0;
+  const total = totalBytes(manifest);
+  for (const file of manifest.files) {
+    const target = filePathFor(dir, file.path);
+    const stat = await statOrNull(target);
+    onProgress({ path: file.path, checkedBytes, totalBytes: total });
+    if (!stat) { missing.push(file.path); delete record.files[file.path]; continue; }
+    const hash = crypto.createHash('sha256');
+    if (stat.size === file.bytes) await hashExisting(target, hash, signal);
+    if (stat.size !== file.bytes || hash.digest('hex') !== file.sha256) {
+      await fsp.rm(target, { force: true });
+      delete record.files[file.path];
+      failed.push(file.path);
+      continue;
+    }
+    const after = await fsp.stat(target);
+    record.files[file.path] = { bytes: after.size, sha256: file.sha256, mtimeMs: after.mtimeMs, checkedAt: new Date().toISOString() };
+    checkedBytes += file.bytes;
+  }
+  record.complete = failed.length === 0 && missing.length === 0;
+  if (await statOrNull(dir)) await writeRecord(dir, record);
+  return { ok: record.complete, failed, missing };
+}
+
 module.exports = {
-  ImageModelError, modelDir, modelRoot, inspect, downloadModel, deleteModel, removeOtherRevisions,
+  ImageModelError, modelDir, modelRoot, inspect, downloadModel, deleteModel, removeOtherRevisions, verifyModel, filePathFor,
   requestRow, checkRow, stripQuery, parseContentRange, RECORD_FILE, REQUEST_TEXT
 };

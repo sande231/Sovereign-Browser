@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Image (test)</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script src="./theme.js"></script>
+  </head>
+  <body class="settings-body">
+    <main class="settings-page image-page" aria-label="Image generation">
+      <header class="settings-header">
+        <h1>Image</h1>
+      </header>
+      <section class="settings-section" aria-label="Describe the image">
+        <label class="image-label" for="image-prompt">Describe the image</label>
+        <textarea id="image-prompt" class="image-prompt" maxlength="500" rows="3" spellcheck="true"></textarea>
+        <div class="settings-inline-actions image-options">
+          <label for="image-steps">Steps</label>
+          <select id="image-steps">
+            <option value="1" selected>1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+          </select>
+          <label for="image-seed">Seed (optional)</label>
+          <input id="image-seed" class="image-seed" type="number" min="0" max="4294967295" step="1" inputmode="numeric">
+        </div>
+        <div class="settings-actions">
+          <button class="primary-action" id="image-generate" type="button">Generate</button>
+          <button class="secondary-action" id="image-check-files" type="button" hidden>Check files</button>
+        </div>
+        <p class="settings-help" id="image-progress" role="status" aria-live="polite"></p>
+      </section>
+      <figure class="image-result" id="image-result" hidden>
+        <canvas id="image-canvas" width="512" height="512" aria-label="Generated image"></canvas>
+        <figcaption><strong>AI-generated image</strong><span>SD-Turbo, generated on this Mac</span></figcaption>
+      </figure>
+      <footer class="image-footer"><strong>Powered by Stability AI.</strong></footer>
+    </main>
+    <script src="./image.js"></script>
+  </body>
+</html>

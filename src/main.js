@@ -7,6 +7,9 @@ const { mediaHttpStatusError, preflightFailureResult } = require('./media-prefli
 let privacySettings = { sensitiveTopics: 'strict' };
 const path = require('node:path');
 const fs = require('node:fs');
+const { Readable } = require('node:stream');
+const os = require('node:os');
+const { execFile } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const packageMetadata = require('../package.json');
 const {
@@ -41,7 +44,7 @@ const {
 const privacyReceipts = require('./privacy-receipt');
 const { createPermissionController } = require('./permission-policy');
 const { createChatStore, legacyChatIds, parseLegacyChats } = require('./chat-store');
-const { testHook, auditHook, ignoredTestSwitches } = require('./test-hooks');
+const { testHook, auditHook, ignoredTestSwitches, isThrowawayProfile } = require('./test-hooks');
 const { checkSender } = require('./ipc-policy');
 const APP_PATH = app.getAppPath();
 const APP_ROOT = path.resolve(__dirname, '..');
@@ -65,6 +68,21 @@ const { isIP } = require('node:net');
 const { safeFetch, checkHopUrl, resolvePublicAddresses } = require('./safe-fetch');
 const imageModelDownload = require('./image-model-download');
 const { IMAGE_MODEL, validateManifest: validateImageModelManifest, requiredFreeBytes: imageModelRequiredFreeBytes } = require('./image-model-manifest');
+const { createImageModelTokens } = require('./image-model-token');
+// Phase 3c (decision C1): image generation is off unless the test-switch gate is open (unpackaged,
+// started from tests/electron/), the switch is set explicitly, AND the profile is a throwaway folder
+// in the system temp folder. Plain `npm start` and packaged builds can never turn it on (until 3d).
+const IMAGE_SWITCH_ON = hook('SOVEREIGN_TEST_IMAGE_GENERATION') === '1';
+const IMAGE_GENERATION_ENABLED = IMAGE_SWITCH_ON && isThrowawayProfile(process.env.SOVEREIGN_USER_DATA_DIR);
+if (IMAGE_SWITCH_ON && !IMAGE_GENERATION_ENABLED) console.warn('[Sovereign] Image generation stays off: the profile is not a throwaway folder in the system temp folder.');
+if (IMAGE_GENERATION_ENABLED) console.log('[Sovereign] Image generation is on (gated test run, throwaway profile).');
+const IMAGE_PAGE_URL = 'sovereign://image/';
+const IMAGE_PAGE_ORIGIN = 'sovereign://image';
+// The image tab has its own in-memory session (approved 2026-12-03). Only that session serves
+// sovereign://image/ and sovereign://image-model/; the default session (every other page) refuses
+// both, so no other page can reach the model route, even holding a valid token.
+const IMAGE_PARTITION = 'sovereign-image';
+const IMAGE_HOSTS = new Set(['image', 'image-model']);
 const {
   MAX_ALLOWLIST,
   OFFLINE_MESSAGE,
@@ -489,8 +507,10 @@ function setupInternalProtocol() {
     ['bookmarks', 'bookmarks.html'],
     ['offline', 'offline-notice.html']
   ]);
+  if (IMAGE_GENERATION_ENABLED) pageFiles.set('image', 'image.html');
 
-  protocol.handle('sovereign', request => {
+  // scope 'default': every page except the image tab; scope 'image': the image tab's session only.
+  const handlerFor = scope => request => {
     let parsed;
     try {
       parsed = new URL(request.url);
@@ -499,7 +519,10 @@ function setupInternalProtocol() {
     }
 
     const host = parsed.hostname;
-    const pathname = decodeURIComponent(parsed.pathname || '/');
+    if (IMAGE_HOSTS.has(host) !== (scope === 'image')) return new Response('Sovereign page not found', { status: 404 });
+    if (host === 'image-model') return serveImageModelFile(request, parsed);
+    let pathname;
+    try { pathname = decodeURIComponent(parsed.pathname || '/'); } catch { return new Response('Bad Sovereign URL', { status: 400 }); }
     const staticPath = pathname === '/' || pathname === ''
       ? pageFiles.get(host)
       : pathname.replace(/^\/+/, '');
@@ -515,7 +538,85 @@ function setupInternalProtocol() {
       return new Response('Blocked Sovereign resource', { status: 400 });
     }
 
+    if (host === 'image') return serveImagePageFile(filePath);
     return net.fetch(pathToFileURL(filePath).toString());
+  };
+  protocol.handle('sovereign', handlerFor('default'));
+  imageProtocolHandler = handlerFor('image');
+}
+
+let imageProtocolHandler = null;
+let imageSessionCache = null;
+// The image tab's session: in memory only, gets the same permission, network-monitor and Offline
+// setup as every session (session-created), the audit proxy, and refuses downloads.
+function imageSession() {
+  if (imageSessionCache) return imageSessionCache;
+  const ses = session.fromPartition(IMAGE_PARTITION, { cache: false });
+  if (imageProtocolHandler) ses.protocol.handle('sovereign', imageProtocolHandler);
+  setupAuditProxyForSession(ses);
+  ses.on('will-download', (event, item) => { event.preventDefault(); try { item.cancel(); } catch { /* already gone */ } });
+  imageSessionCache = ses;
+  return ses;
+}
+
+// Phase 3c: the image page (gated, C1). Cross-origin isolated (C3: this page only) so ONNX Runtime
+// can use wasm threads, with a CSP that allows no http(s) connections at all.
+const IMAGE_PAGE_CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; " +
+  "connect-src 'self' sovereign://image-model; img-src 'self' blob: data:; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const IMAGE_CONTENT_TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml'
+};
+const IMAGE_ISOLATION_HEADERS = {
+  'cross-origin-opener-policy': 'same-origin',
+  'cross-origin-embedder-policy': 'require-corp',
+  'cross-origin-resource-policy': 'same-origin'
+};
+
+// Reads a file on this device as a web stream (no net request of any kind).
+function localFileStream(filePath) {
+  return Readable.toWeb(fs.createReadStream(filePath));
+}
+
+async function serveImagePageFile(filePath) {
+  const type = IMAGE_CONTENT_TYPES[path.extname(filePath).toLowerCase()];
+  if (!type) return new Response('Sovereign page not found', { status: 404 });
+  const stat = await fs.promises.stat(filePath).catch(() => null);
+  if (!stat?.isFile()) return new Response('Sovereign page not found', { status: 404 });
+  return new Response(localFileStream(filePath), {
+    status: 200,
+    headers: { 'content-type': type, 'content-security-policy': IMAGE_PAGE_CSP, 'cache-control': 'no-store', ...IMAGE_ISOLATION_HEADERS }
+  });
+}
+
+// Phase 3c (C7): read-only route for the model weights. Serves only the pinned manifest files,
+// only after this session's integrity check (B1) passed, only while an image tab is open, and only
+// to the image page: each URL must carry a one-time token for that one file, which
+// image-engine:prepare (an IPC only the image tab may call) gave out for this generation (see
+// image-model-token.js). Electron passes no Origin or referrer to protocol handlers and worker
+// requests skip webRequest, so the token is what ties a request to the page.
+// Local files only: no net request, no safeFetch, no http(s).
+async function serveImageModelFile(request, parsed) {
+  if (!IMAGE_GENERATION_ENABLED) return new Response('Sovereign page not found', { status: 404 });
+  const [, token = '', ...rest] = String(parsed.pathname || '').split('/');
+  let relative = '';
+  try { relative = decodeURIComponent(rest.join('/')); } catch { relative = ''; }
+  // Redeemed first, so any request that carries a token uses it up, whatever happens next.
+  const tokenOk = imageModelTokens.redeem(token, relative);
+  if (!tokenOk || !imageTabOpen() || parsed.search || request.method !== 'GET') return new Response('Not allowed', { status: 403 });
+  if (!imageEngineFilesChecked) return new Response('Model files not checked', { status: 403 });
+  const manifest = activeImageModelManifest();
+  const file = manifest.files.find(item => item.path === relative);
+  if (!file) return new Response('Not found', { status: 404 });
+  const target = imageModelDownload.filePathFor(imageModelDownload.modelDir(imageModelRootDir(), manifest), file.path);
+  const stat = await fs.promises.stat(target).catch(() => null);
+  if (!stat || stat.size !== file.bytes) return new Response('Not found', { status: 404 });
+  return new Response(localFileStream(target), {
+    status: 200,
+    headers: {
+      'content-type': 'application/octet-stream', 'content-length': String(file.bytes), 'cache-control': 'no-store',
+      'access-control-allow-origin': IMAGE_PAGE_ORIGIN, 'cross-origin-resource-policy': 'same-site', vary: 'Origin'
+    }
   });
 }
 
@@ -1212,6 +1313,148 @@ function imageModelLicenceTexts() {
     licence: fs.readFileSync(path.join(dir, 'LICENSE.md'), 'utf8'),
     notice: fs.readFileSync(path.join(dir, 'NOTICE.txt'), 'utf8')
   };
+}
+
+// Phase 3c: local image generation (gated until 3d, C1). The prompt never reaches the main
+// process: it goes from the image page to its worker only. Main checks the model files (B1),
+// unloads the chat model to free memory (D9), and serves the weights over the C7 route.
+const IMAGE_IDLE_UNLOAD_MS = Number(hook('SOVEREIGN_TEST_IMAGE_IDLE_MS')) > 0 ? Number(hook('SOVEREIGN_TEST_IMAGE_IDLE_MS')) : 2 * 60 * 1000;
+const IMAGE_MODEL_SETTINGS_TEXT = 'Download it in Settings → Image Model.';
+let imageEngineFilesChecked = false;
+let imageEngineCheckJob = null;
+const imageModelTokens = createImageModelTokens();
+const imageTokenOwners = new WeakSet();
+
+// Tokens die with the page they were given to: on reload, navigation or close.
+function watchImageTokenOwner(contents) {
+  if (!contents || contents.isDestroyed() || imageTokenOwners.has(contents)) return;
+  imageTokenOwners.add(contents);
+  contents.once('destroyed', () => imageModelTokens.revokeAll());
+  contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) imageModelTokens.revokeAll();
+  });
+}
+
+function imageTabOpen() {
+  for (const state of windows.values()) {
+    for (const tab of state.tabs.values()) {
+      if (tab.kind === 'image' && !tab.view.webContents.isDestroyed()) return true;
+    }
+  }
+  return false;
+}
+
+async function imageModelFilesState() {
+  const manifest = activeImageModelManifest();
+  const info = await imageModelDownload.inspect({ rootDir: imageModelRootDir(), manifest });
+  if (info.complete) return 'ready';
+  if (!info.anyOnDisk) return 'absent';
+  // Every file present at its full size, but the record no longer matches: changed since checked.
+  const stats = await Promise.all(manifest.files.map(file => fs.promises.stat(imageModelDownload.filePathFor(info.dir, file.path)).catch(() => null)));
+  const allPresent = stats.every((stat, i) => stat && stat.size === manifest.files[i].bytes);
+  if (allPresent && !imageModelJob) return 'changed';
+  return 'partial';
+}
+
+function imageEngineMessage(status) {
+  if (status === 'absent') return `The image model isn't downloaded. ${IMAGE_MODEL_SETTINGS_TEXT}`;
+  if (status === 'partial') return `The image model isn't fully downloaded. ${IMAGE_MODEL_SETTINGS_TEXT}`;
+  if (status === 'changed') return 'The image model files changed since they were checked.';
+  if (status === 'chat-busy') return 'A chat answer is still being written. Try again when it has finished.';
+  return '';
+}
+
+// Pre-load memory check (Sandeep, 2026-12-04). Refuse with a plain message instead of loading when
+// macOS's free memory is below what one image needs, so it would have to compress and swap:
+//  - model not loaded (approved): 5 GiB. The first image after loading took the free figure down
+//    by 3.4–5.3 GiB in the 3c load tests on a 16 GB Mac.
+//  - model already loaded (the page's worker is still alive, within the 2-minute idle time):
+//    3.5 GiB. Those images took it down by 2.4–3.7 GiB (median 3.5, 28 runs), because the worker
+//    already holds its memory and reuses its GPU buffers.
+// A rough guard, not a guarantee. The free figure is the one behind macOS's memory pressure, not
+// os.freemem() (which counts only never-used pages, often a few hundred MB).
+const IMAGE_MIN_AVAILABLE_BYTES = 5 * 1024 ** 3;
+const IMAGE_MIN_AVAILABLE_LOADED_BYTES = 3.5 * 1024 ** 3;
+// Free memory is rounded down, so it never reads as much as what's needed.
+const GB_TEXT = (bytes, round = Math.round) => (round(bytes / 1024 ** 3 * 10) / 10).toFixed(1);
+function availableMemoryBytes() {
+  const fake = hook('SOVEREIGN_TEST_AVAILABLE_MEMORY');
+  if (fake) return Promise.resolve(Number.isFinite(Number(fake)) ? Number(fake) : null);
+  if (process.platform !== 'darwin') return Promise.resolve(null);
+  // Local only: reads one kernel value (no network).
+  return new Promise(resolve => execFile('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'], { timeout: 3000 }, (error, stdout) => {
+    const percent = Number(String(stdout || '').trim());
+    resolve(!error && String(stdout || '').trim() !== '' && percent >= 0 && percent <= 100 ? Math.round(os.totalmem() * percent / 100) : null);
+  }));
+}
+
+// B1: before loading, compare every file's size and modified time with verified.json. Then check
+// there is enough memory (an unknown amount never blocks), and only then unload the chat model.
+async function prepareImageEngine(sender, { modelLoaded = false } = {}) {
+  imageModelTokens.revokeAll();
+  const status = await imageModelFilesState();
+  if (status !== 'ready') {
+    imageEngineFilesChecked = false;
+    return { status, message: imageEngineMessage(status), idleMs: IMAGE_IDLE_UNLOAD_MS };
+  }
+  imageEngineFilesChecked = true;
+  const available = await availableMemoryBytes().catch(() => null);
+  const needed = modelLoaded ? IMAGE_MIN_AVAILABLE_LOADED_BYTES : IMAGE_MIN_AVAILABLE_BYTES;
+  if (Number.isFinite(available) && available < needed) {
+    return {
+      status: 'low-memory', idleMs: IMAGE_IDLE_UNLOAD_MS,
+      message: `There isn't enough free memory to make an image right now: about ${GB_TEXT(available, Math.floor)} GB is free and it needs about ${GB_TEXT(needed)} GB. Close some apps or browser tabs, then try again.`
+    };
+  }
+  const released = await releaseChatModels();
+  if (released.busy) return { status: 'chat-busy', message: imageEngineMessage('chat-busy'), idleMs: IMAGE_IDLE_UNLOAD_MS };
+  watchImageTokenOwner(sender);
+  return { status: 'ready', message: '', idleMs: IMAGE_IDLE_UNLOAD_MS, chatUnloaded: released.unloaded, tokens: imageModelTokens.issue() };
+}
+
+// "Check files": re-hash all pinned files on this device (no network, works Offline).
+async function checkImageModelFiles() {
+  if (imageEngineCheckJob) return imageEngineCheckJob;
+  imageEngineCheckJob = (async () => {
+    const manifest = activeImageModelManifest();
+    if (imageModelJob) return { status: 'partial', message: imageEngineMessage('partial') };
+    const result = await imageModelDownload.verifyModel({ rootDir: imageModelRootDir(), manifest });
+    await refreshImageModelState().catch(() => {});
+    if (result.ok) return { status: 'checked', message: 'All model files passed the check.' };
+    imageEngineFilesChecked = false;
+    const failed = result.failed.length ? `${result.failed.length} file${result.failed.length === 1 ? '' : 's'} failed the check and ${result.failed.length === 1 ? 'was' : 'were'} deleted. ` : '';
+    return { status: 'partial', message: `${failed}${imageEngineMessage('partial')}` };
+  })().finally(() => { imageEngineCheckJob = null; });
+  return imageEngineCheckJob;
+}
+
+// D9: unload the chat model (sidebar and Ask tabs) before the image model loads. Each page
+// reloads it on the next question. A page that is writing an answer refuses (busy).
+let chatReleaseSeq = 0;
+const chatReleaseWaits = new Map();
+function chatModelContents() {
+  const list = [];
+  for (const state of windows.values()) {
+    const sidebar = state.sidebarView?.webContents;
+    if (sidebar && !sidebar.isDestroyed()) list.push(sidebar);
+    for (const tab of state.tabs.values()) {
+      if (tab.kind === 'ask' && !tab.view.webContents.isDestroyed()) list.push(tab.view.webContents);
+    }
+  }
+  return list;
+}
+function releaseChatModels(timeoutMs = 15000) {
+  const targets = chatModelContents();
+  if (!targets.length) return Promise.resolve({ busy: false, unloaded: 0 });
+  const requestId = `release-${++chatReleaseSeq}`;
+  return new Promise(resolve => {
+    const wait = { pending: new Set(targets.map(contents => contents.id)), busy: false, unloaded: 0 };
+    const finish = () => { clearTimeout(wait.timer); chatReleaseWaits.delete(requestId); resolve({ busy: wait.busy, unloaded: wait.unloaded }); };
+    wait.done = finish;
+    wait.timer = setTimeout(finish, timeoutMs);
+    chatReleaseWaits.set(requestId, wait);
+    for (const contents of targets) contents.send('ai:release-model', requestId);
+  });
 }
 
 function assignPrivacyReceiptToSender(sender, receiptId) {
@@ -2934,6 +3177,10 @@ function showPageContextMenu(tab, params) {
   if (!tab || tab.view.webContents.isDestroyed()) {
     return;
   }
+  // Phase 3c: no Save or Copy Image for generated images until 3e (and the 3d safety checks).
+  if (tab.kind === 'image') {
+    return;
+  }
   if (runContextMenuTestAction(tab, params)) {
     return;
   }
@@ -3295,9 +3542,10 @@ function createWebView() {
   return view;
 }
 
-function createTrustedInternalView() {
+function createTrustedInternalView(kind) {
   const view = new WebContentsView({
     webPreferences: {
+      ...(kind === 'image' && IMAGE_GENERATION_ENABLED ? { session: imageSession() } : {}),
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
@@ -3308,7 +3556,8 @@ function createTrustedInternalView() {
     }
   });
   lockNavigation(view.webContents);
-  setupDownloadHandlingForSession(view.webContents.session);
+  // The image session refuses every download (imageSession()).
+  if (view.webContents.session !== imageSessionCache) setupDownloadHandlingForSession(view.webContents.session);
   return view;
 }
 
@@ -3328,6 +3577,9 @@ function internalTabTitle(kind) {
   if (kind === 'ask') {
     return 'Ask AI';
   }
+  if (kind === 'image') {
+    return 'Image (test)';
+  }
   return 'Sovereign Search';
 }
 
@@ -3343,6 +3595,9 @@ function internalUrlForKind(kind, options = {}) {
   }
   if (kind === 'bookmarks') {
     return BOOKMARKS_PAGE_URL;
+  }
+  if (kind === 'image' && IMAGE_GENERATION_ENABLED) {
+    return IMAGE_PAGE_URL;
   }
   if (kind === 'ask') {
     const url = new URL(ASK_PAGE_URL);
@@ -3394,6 +3649,9 @@ function internalKindFromUrl(url) {
     }
     if (host === 'search') {
       return 'search';
+    }
+    if (host === 'image' && IMAGE_GENERATION_ENABLED) {
+      return 'image';
     }
   } catch {
     return '';
@@ -3471,7 +3729,7 @@ function createInternalTab(state, kind = 'home', makeActive = true, options = {}
     kind,
     title: internalTabTitle(kind),
     url,
-    view: createTrustedInternalView()
+    view: createTrustedInternalView(kind)
   };
   nextTabId += 1;
 
@@ -3766,7 +4024,7 @@ function closeTab(state, tabId) {
 }
 
 function replaceTabWithWebView(state, tab) {
-  if (!['search', 'ask', 'home', 'downloads', 'settings', 'bookmarks'].includes(tab.kind)) {
+  if (!['search', 'ask', 'home', 'downloads', 'settings', 'bookmarks', 'image'].includes(tab.kind)) {
     return;
   }
 
@@ -5352,6 +5610,22 @@ handleTrusted('image-model:start', { tabKinds: ['settings'] }, () => startImageM
 handleTrusted('image-model:cancel', { tabKinds: ['settings'] }, () => cancelImageModelDownload());
 handleTrusted('image-model:delete', { tabKinds: ['settings'] }, () => deleteImageModel());
 handleTrusted('image-model:get-licence', { tabKinds: ['settings'] }, () => imageModelLicenceTexts());
+onTrusted('ai:model-released', {}, (event, requestId, result = {}) => {
+  const wait = chatReleaseWaits.get(String(requestId));
+  if (!wait || !wait.pending.delete(event.sender.id)) return;
+  if (result?.busy === true) wait.busy = true;
+  if (result?.unloaded === true) wait.unloaded += 1;
+  if (!wait.pending.size) wait.done();
+});
+if (IMAGE_GENERATION_ENABLED) {
+  handleTrusted('image-engine:prepare', { tabKinds: ['image'] }, (event, options) => prepareImageEngine(event.sender, { modelLoaded: options?.modelLoaded === true }));
+  handleTrusted('image-engine:check-files', { tabKinds: ['image'] }, () => checkImageModelFiles());
+  // Gated test runs only: open the image page (there is no entry point in the UI until 3e).
+  global.__sovereignOpenImagePage = () => {
+    const state = focusedWindowState() || [...windows.values()][0];
+    return state ? createInternalTab(state, 'image', true)?.id ?? null : null;
+  };
+}
 
 handleTrusted('model-setup:cancel', {}, () => cancelModelSetup());
 

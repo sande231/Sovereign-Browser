@@ -358,3 +358,14 @@ window.sovereign.ai.getState().then(state => {
 }).catch(error => {
   setStatus(`Could not initialize Sovereign AI: ${error.message}`);
 });
+
+// Phase 3c (D9): free the chat model's memory before an image is generated; reloads on demand.
+window.sovereign.ai.onReleaseModel?.(async () => {
+  if (summarizing) return { busy: true };
+  if (!engineLoaded) return { unloaded: false };
+  await getEngineApi().unload?.();
+  engineLoaded = false;
+  modelProgress.textContent = 'Model files found in local cache.';
+  render();
+  return { unloaded: true };
+});

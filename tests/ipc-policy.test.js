@@ -42,4 +42,15 @@ for (const channel of ['network:add-allowed', 'network:remove-allowed', 'privacy
   const pattern = new RegExp("handleTrusted\\(\\s*['\"]" + channel + "['\"]\\s*,\\s*\\{[^}]*tabKinds\\s*:\\s*\\[\\s*['\"]settings['\"]\\s*\\]");
   assert(pattern.test(source), `${channel}: Settings policy required`);
 }
+// Phase 3c (C7): only the image tab may ask for image-model route tokens or a file check.
+const image = { role: 'tab', tabKind: 'image', url: 'sovereign://image/', isMainFrame: true };
+assert.equal(checkSender(image, { tabKinds: ['image'] }, { indexUrl }).ok, true);
+for (const other of [chrome, settings, setup, { ...settings, tabKind: 'ask', url: 'sovereign://ask/' },
+  { role: 'sidebar', url: 'sovereign://ask/sidebar.html', isMainFrame: true }, { ...image, isMainFrame: false }, { ...image, tabKind: 'web', url: 'https://example.com/' }]) {
+  assert.equal(checkSender(other, { tabKinds: ['image'] }, { indexUrl }).ok, false, JSON.stringify(other));
+}
+for (const channel of ['image-engine:prepare', 'image-engine:check-files']) {
+  const pattern = new RegExp("handleTrusted\\(\\s*['\"]" + channel + "['\"]\\s*,\\s*\\{\\s*tabKinds\\s*:\\s*\\[\\s*['\"]image['\"]\\s*\\]\\s*\\}");
+  assert(pattern.test(source), `${channel}: image tab policy required`);
+}
 console.log('ipc-policy tests passed');
