@@ -18,7 +18,7 @@ fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
 process.env.SOVEREIGN_USER_DATA_DIR = profile;
 
 const imageModelDownload = require('../../src/image-model-download');
-const { buildFixtureModelFiles } = require('../fixtures/image-fixture-models');
+const { buildFixtureModelFiles, buildSafetyFixtureFiles } = require('../fixtures/image-fixture-models');
 const REV = 'fedcba9876543210fedcba9876543210fedcba98';
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const content = buildFixtureModelFiles();
@@ -38,6 +38,19 @@ for (const [p, b] of Object.entries(content)) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, b);
 }
+// Phase 3d: the fixture safety classifier that passes every image, in its own pinned folder.
+const SAFETY_REV = '0fedcba9876543210fedcba9876543210fedcba9';
+const safetyContent = buildSafetyFixtureFiles('normal');
+const safetyManifest = {
+  repo: 'test/image-pixels-safety', revision: SAFETY_REV, modelId: 'fixture-image-pixels-safety', name: 'Fixture image pixels safety', engineFile: 'model.onnx',
+  baseUrl: `https://hf.test/test/image-pixels-safety/resolve/${SAFETY_REV}/`,
+  files: Object.entries(safetyContent).map(([p, b]) => ({ path: p, bytes: b.length, sha256: sha(b) }))
+};
+fs.writeFileSync(path.join(profile, 'fixture-safety-manifest.json'), JSON.stringify(safetyManifest));
+process.env.SOVEREIGN_TEST_SAFETY_MANIFEST = path.join(profile, 'fixture-safety-manifest.json');
+const safetyDir = imageModelDownload.modelDir(rootDir, safetyManifest);
+fs.mkdirSync(safetyDir, { recursive: true });
+for (const [p, b] of Object.entries(safetyContent)) fs.writeFileSync(path.join(safetyDir, p), b);
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const live = () => webContents.getAllWebContents().filter(w => !w.isDestroyed());
@@ -51,6 +64,7 @@ async function main() {
   require('../../src/main');
   const verified = await imageModelDownload.verifyModel({ rootDir, manifest });
   assert.equal(verified.ok, true, JSON.stringify(verified));
+  assert.equal((await imageModelDownload.verifyModel({ rootDir, manifest: safetyManifest })).ok, true);
   const recordFile = path.join(modelDir, 'verified.json');
   const recordBefore = fs.readFileSync(recordFile, 'utf8');
   const filesBefore = Object.fromEntries(Object.keys(content).map(p => [p, sha(fs.readFileSync(path.join(modelDir, ...p.split('/'))))]));

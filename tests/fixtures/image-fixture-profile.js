@@ -6,11 +6,13 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { buildFixtureModelFiles } = require('./image-fixture-models');
+const { buildFixtureModelFiles, buildSafetyFixtureFiles } = require('./image-fixture-models');
 
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
-function makeImageFixtureProfile(name, { networkMode = 'offline', generation = true, env = {} } = {}) {
+// Phase 3d: `safety` picks the fixture classifier ('normal', 'nsfw', 'edge', 'nan', 'shape'), or
+// 'none' to leave the safety model off disk (a profile from before 3d).
+function makeImageFixtureProfile(name, { networkMode = 'offline', generation = true, env = {}, safety = 'normal' } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `sovereign-${name}-`));
   fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
     ai: { autoDownloadModel: false, setupNoticeSeen: true }, startup: { continueWhereLeftOff: false }, session: { windows: [] }
@@ -33,18 +35,38 @@ function makeImageFixtureProfile(name, { networkMode = 'offline', generation = t
   fs.writeFileSync(manifestFile, JSON.stringify(manifest));
   process.env.SOVEREIGN_TEST_IMAGE_MANIFEST = manifestFile;
 
+  // The safety classifier's own fixture repo and manifest (Phase 3d).
+  const safetyRevision = crypto.createHash('sha1').update(`${name}-safety`).digest('hex');
+  const safetyContent = buildSafetyFixtureFiles(safety === 'none' ? 'normal' : safety);
+  safetyContent.SHA256SUMS = Buffer.from(Object.entries(safetyContent).map(([p, b]) => `${sha(b)}  ${p}`).join('\n') + '\n');
+  const safetyManifest = {
+    repo: `test/${name}-safety`, revision: safetyRevision, modelId: `fixture-${name}-safety`, name: `Fixture ${name} safety`,
+    baseUrl: `https://hf.test/test/${name}-safety/resolve/${safetyRevision}/`, engineFile: 'model.onnx',
+    files: Object.entries(safetyContent).map(([p, b]) => ({ path: p, bytes: b.length, sha256: sha(b) }))
+  };
+  const safetyManifestFile = path.join(profile, 'fixture-safety-manifest.json');
+  fs.writeFileSync(safetyManifestFile, JSON.stringify(safetyManifest));
+  process.env.SOVEREIGN_TEST_SAFETY_MANIFEST = safetyManifestFile;
+
   const imageModelDownload = require('../../src/image-model-download');
   const rootDir = path.join(profile, 'image-models');
   const modelDir = imageModelDownload.modelDir(rootDir, manifest);
+  const safetyDir = imageModelDownload.modelDir(rootDir, safetyManifest);
   const fileFor = p => path.join(modelDir, ...p.split('/'));
-  for (const [p, b] of Object.entries(content)) {
-    fs.mkdirSync(path.dirname(fileFor(p)), { recursive: true });
-    fs.writeFileSync(fileFor(p), b);
-  }
+  const safetyFileFor = p => path.join(safetyDir, ...p.split('/'));
+  const write = (target, bytes) => { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, bytes); };
+  for (const [p, b] of Object.entries(content)) write(fileFor(p), b);
+  if (safety !== 'none') for (const [p, b] of Object.entries(safetyContent)) write(safetyFileFor(p), b);
   return {
     profile, manifest, rootDir, modelDir, content, fileFor, sha,
-    // The 3b download records each file after its SHA-256 check; the same local check here.
-    verify: () => imageModelDownload.verifyModel({ rootDir, manifest }),
+    safetyManifest, safetyDir, safetyContent, safetyFileFor,
+    // The 3b download records each file after its SHA-256 check; the same local check here, for the
+    // image model and (unless 'none') the safety classifier.
+    verify: async () => {
+      const image = await imageModelDownload.verifyModel({ rootDir, manifest });
+      const safetyResult = safety === 'none' ? { ok: true, failed: [], missing: [] } : await imageModelDownload.verifyModel({ rootDir, manifest: safetyManifest });
+      return { ok: image.ok && safetyResult.ok, failed: [...image.failed, ...safetyResult.failed], missing: [...image.missing, ...safetyResult.missing] };
+    },
     cleanup: () => fs.rmSync(profile, { recursive: true, force: true })
   };
 }

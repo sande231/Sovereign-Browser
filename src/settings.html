@@ -129,6 +129,7 @@
       <section class="settings-section" aria-label="Image model" id="image-model-section">
         <h2>Image Model</h2>
         <p class="settings-help" id="image-model-summary">Image model: SD-Turbo (ONNX, fp16), 2.52 GB.</p>
+        <p class="settings-help" id="image-model-safety">Safety check: Falconsai NSFW image detection, Apache-2.0, 172 MB.</p>
         <p class="settings-help"><strong>Powered by Stability AI.</strong> Used under the Stability AI Community License for research and non-commercial purposes.</p>
         <div class="settings-inline-actions">
           <button class="secondary-action" id="image-model-show-licence" type="button" aria-expanded="false" aria-controls="image-model-licence">Show licence</button>
@@ -141,7 +142,7 @@
           <input id="image-model-aup" class="endpoint-input" type="text" readonly spellcheck="false" value="https://stability.ai/use-policy">
           <button class="secondary-action" id="image-model-copy-aup" type="button">Copy</button>
         </div>
-        <p class="settings-help">Downloads only when you click Accept licence and download. Each request is listed in the Privacy Receipt. Not available while Offline.</p>
+        <p class="settings-help" id="image-model-download-help">Downloads only when you click Accept licence and download. Each request is listed in the Privacy Receipt. Not available while Offline.</p>
         <p class="settings-help" id="image-model-status" role="status" aria-live="polite"></p>
         <div class="settings-inline-actions">
           <button class="primary-action" id="image-model-download" type="button">Accept licence and download</button>

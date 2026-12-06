@@ -134,4 +134,48 @@ function buildFixtureModelFiles() {
   };
 }
 
-module.exports = { buildFixtureModelFiles, tensor, model, node, valueInfo, FLOAT, FLOAT16, INT64 };
+// Phase 3d: tiny safety classifiers with the real model's input and output (pixel_values
+// [1, 3, 224, 224] float32 -> logits [1, 2] float32). Each returns fixed logits, whatever the image:
+// no real classifier and no image content is involved. A 2 KB fp16 weight (all zeros) goes through the
+// same R2 external-data path as the real weights.
+//   normal  p(nsfw) ~ 6e-6        nsfw   p(nsfw) ~ 1
+//   edge    p(nsfw) = 0.2000001 (just at the threshold in float32: blocked)
+//   nan     logits are NaN (a fault: fail closed)
+//   shape   logits [1, 3] (a fault: fail closed)
+const SAFETY_LOGITS = {
+  normal: [6, -6],
+  nsfw: [-6, 6],
+  edge: [0, -1.386294],
+  nan: [NaN, NaN],
+  shape: [1, 2, 3]
+};
+function safetyClassifier(kind = 'normal') {
+  const logits = SAFETY_LOGITS[kind];
+  if (!logits) throw new Error(`unknown fixture classifier: ${kind}`);
+  const width = logits.length;
+  return model('safety_classifier', {
+    initializers: [
+      tensor('zero_w', FLOAT16, [1024], new Array(1024).fill(0)),
+      tensor('logit_shape', INT64, [2], [1, 1]),
+      tensor('bias', FLOAT, [1, width], logits)
+    ],
+    nodes: [
+      node('ReduceMean', ['pixel_values'], ['mean'], [attrInts('axes', [1, 2, 3]), attrInt('keepdims', 1)]),
+      node('Reshape', ['mean', 'logit_shape'], ['mean2']),
+      node('Cast', ['zero_w'], ['zero_w32'], [attrInt('to', FLOAT)]),
+      node('ReduceSum', ['zero_w32'], ['zero_sum'], [attrInt('keepdims', 1)]),
+      node('Mul', ['mean2', 'zero_sum'], ['scaled']),
+      node('Add', ['scaled', 'bias'], ['logits'])
+    ],
+    inputs: [valueInfo('pixel_values', FLOAT, [1, 3, 224, 224])],
+    outputs: [valueInfo('logits', FLOAT, [1, width])]
+  });
+}
+function buildSafetyFixtureFiles(kind = 'normal') {
+  return {
+    'model.onnx': Buffer.from(safetyClassifier(kind)),
+    'config.json': Buffer.from(JSON.stringify({ id2label: { 0: 'normal', 1: 'nsfw' }, fixture: kind }))
+  };
+}
+
+module.exports = { buildFixtureModelFiles, buildSafetyFixtureFiles, SAFETY_LOGITS, tensor, model, node, valueInfo, FLOAT, FLOAT16, INT64 };

@@ -10,6 +10,8 @@
 // files are then APFS-cloned into the profile and must pass the same SHA-256 check against the
 // pinned manifest as downloaded files (verifyModel); if any fails, the model folder is removed and
 // the launcher refuses. No download, no network.
+// Phase 3d: optional SOVEREIGN_DEV_SAFETY_MODEL_DIR (also through the gate): the safety classifier's
+// files, under the same rules against its pinned manifest (or SOVEREIGN_TEST_SAFETY_MANIFEST).
 // Remove before 3d lifts the image-generation gate (HANDOFF).
 const fs = require('node:fs');
 const path = require('node:path');
@@ -48,21 +50,29 @@ function prepareSync() {
     return null;
   }
   const imageModelDownload = require('../../src/image-model-download');
-  const { IMAGE_MODEL, validateManifest } = require('../../src/image-model-manifest');
-  const fixtureManifest = gate('SOVEREIGN_TEST_IMAGE_MANIFEST');
-  const manifest = fixtureManifest ? validateManifest(JSON.parse(fs.readFileSync(fixtureManifest, 'utf8')), { allowTestHost: true }) : IMAGE_MODEL;
+  const { IMAGE_MODEL, IMAGE_SAFETY_MODEL, validateManifest } = require('../../src/image-model-manifest');
+  const manifestFrom = (name, pinned) => {
+    const fixture = gate(name);
+    return fixture ? validateManifest(JSON.parse(fs.readFileSync(fixture, 'utf8')), { allowTestHost: true }) : pinned;
+  };
   const rootDir = path.join(profile, 'image-models');
-  const source = gate('SOVEREIGN_DEV_IMAGE_MODEL_DIR');
-  if (source) {
-    if (!fs.existsSync(source) || !fs.statSync(source).isDirectory()) { refuse(`model folder not found: ${source}`); return null; }
+  const sets = [
+    { label: 'model', manifest: manifestFrom('SOVEREIGN_TEST_IMAGE_MANIFEST', IMAGE_MODEL), source: gate('SOVEREIGN_DEV_IMAGE_MODEL_DIR') },
+    { label: 'safety model', manifest: manifestFrom('SOVEREIGN_TEST_SAFETY_MANIFEST', IMAGE_SAFETY_MODEL), source: gate('SOVEREIGN_DEV_SAFETY_MODEL_DIR') }
+  ].filter(set => set.source);
+  // Every folder is checked before anything is copied.
+  for (const { label, manifest, source } of sets) {
+    if (!fs.existsSync(source) || !fs.statSync(source).isDirectory()) { refuse(`${label} folder not found: ${source}`); return null; }
     const pinned = new Set(manifest.files.map(file => file.path));
     const present = listFiles(source);
     const extra = present.filter(file => !pinned.has(file));
     const missing = [...pinned].filter(file => !present.includes(file));
     if (extra.length || missing.length) {
-      refuse(`the model folder must hold exactly the ${pinned.size} pinned files (extra: ${JSON.stringify(extra)}; missing: ${JSON.stringify(missing)}). Nothing was copied.`);
+      refuse(`the ${label} folder must hold exactly the ${pinned.size} pinned files (extra: ${JSON.stringify(extra)}; missing: ${JSON.stringify(missing)}). Nothing was copied.`);
       return null;
     }
+  }
+  for (const { manifest, source } of sets) {
     const dir = imageModelDownload.modelDir(rootDir, manifest);
     for (const file of manifest.files) {
       const target = imageModelDownload.filePathFor(dir, file.path);
@@ -71,19 +81,19 @@ function prepareSync() {
       execFileSync('cp', ['-c', path.join(source, ...file.path.split('/')), target]);
     }
   }
-  return { imageModelDownload, manifest, rootDir, source };
+  return { imageModelDownload, rootDir, sets };
 }
 
 async function start(ready) {
-  if (ready.source) {
+  for (const { label, manifest } of ready.sets) {
     // The same SHA-256 check against the pinned manifest as downloaded files ("Check files").
-    const result = await ready.imageModelDownload.verifyModel({ rootDir: ready.rootDir, manifest: ready.manifest });
+    const result = await ready.imageModelDownload.verifyModel({ rootDir: ready.rootDir, manifest });
     if (!result.ok) {
-      fs.rmSync(ready.imageModelDownload.modelDir(ready.rootDir, ready.manifest), { recursive: true, force: true });
-      refuse(`model files failed the SHA-256 check against the pinned manifest: ${JSON.stringify(result)}. The copied files were removed.`);
+      for (const set of ready.sets) fs.rmSync(ready.imageModelDownload.modelDir(ready.rootDir, set.manifest), { recursive: true, force: true });
+      refuse(`${label} files failed the SHA-256 check against the pinned manifest: ${JSON.stringify(result)}. The copied files were removed.`);
       return;
     }
-    console.log(`[dev:image] model files checked: all ${ready.manifest.files.length} match the pinned SHA-256`);
+    console.log(`[dev:image] ${label} files checked: all ${manifest.files.length} match the pinned SHA-256`);
   }
   await app.whenReady();
   // Opens the image page once the first window exists.

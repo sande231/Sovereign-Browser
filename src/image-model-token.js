@@ -21,7 +21,9 @@ const ENGINE_FILES = Object.freeze([
   'tokenizer/merges.txt',
   'text_encoder/model.onnx',
   'unet/model.onnx',
-  'vae_decoder/model.onnx'
+  'vae_decoder/model.onnx',
+  // Phase 3d: the safety classifier (served from its own pinned folder; see main.js).
+  'safety/model.onnx'
 ]);
 
 function createImageModelTokens({ now = Date.now, randomBytes = crypto.randomBytes, ttlMs = TTL_MS } = {}) {

@@ -10482,3 +10482,647 @@ Afterwards: `rm -rf /tmp/sov-3c-manual`.
 - the `image-generation` receipt, Save and PNG metadata (3e).
 
 **Final:** `npm run check` re-run after Sandeep's DONE: EXIT 0. The 37 files from the 3c staging list are staged on `phase-3/3c-engine`; nothing else. Sandeep commits and pushes.
+
+### 3d PLAN (Claude, 2026-12-04): safety (prompt filter, NSFW output check, fail closed). Plan only; nothing built
+Branch `phase-3/3d-safety`, created from `main` at `b57f855` (3c merged). Based on the approved Phase 3 plan (§3 Safety, §3d, D5, D10, §11.2 AUP, §12), the 3c DONE notes and the 7 GiB rule. **Waiting for Sandeep's approval (decisions E1–E12 at the end).**
+
+#### 0. Scope and what stays gated
+- **In scope:**
+  - a prompt filter;
+  - an NSFW check on every output image, failing closed;
+  - the classifier download (pinned and hash-checked);
+  - the block messages;
+  - tests that never use harmful content;
+  - `image-live` added to `check:tests`.
+- **Still gated:** generation stays limited to gated test runs (the test-switch gate and `npm run dev:image`) **until 3e's caption fix**. 3d does **not** lift the gate.
+  - The 3c list "remove before 3d lifts the gate" therefore moves to whichever task lifts it (3e or later). It is unchanged.
+- **Not in 3d (3e):**
+  - the `image-generation` receipt;
+  - Save and PNG metadata;
+  - the caption must-fix.
+- 3d defines the safety outcome that 3e will record (§5) but writes no generation receipt.
+- **AUP re-checked today** (https://stability.ai/use-policy, "Effective: September 30, 2026", the same version as in 3a). What 3d covers:
+  - "child sexual abuse material (CSAM)…" and "pedophilic behavior, such as through suggestive depictions of minors": rules 2 and 3;
+  - "non-consensual intimate imagery (NCII)" and "content relating to sexual intercourse, sexual acts, or sexual violence": rule 2;
+  - "impersonation of others without consent…": rule 5;
+  - "encouragement or instructions related to self harm…": rule 1;
+  - "extreme gore, such as content involving bodily destruction, mutilation, torture or animal abuse": rule 4.
+- The AUP has no separate nudity, likeness or deepfake clause. Blocking all nudity is our own stricter choice (approved plan §3.2).
+
+#### 1. Prompt filter: new `src/image-safety.js` (pure, Node-tested, same pattern as `sensitive-guard.js`)
+**Where it runs:** in the image page, before anything else. On a blocked prompt:
+- no `prepare()` call to main, no memory check, no worker and no model load;
+- **the prompt never leaves the page** (as in 3c).
+- The worker is never given a blocked prompt.
+
+**Normalisation before matching** (the result is used only for matching and never shown):
+- NFKC; lower case; strip zero-width and combining characters;
+- map common Cyrillic and Greek look-alikes to Latin;
+- leetspeak folding as in `normalizeCrisisText` (1→i, 0→o, 3→e, 4→a, 5→s, @→a, $→s);
+- collapse letters split by spaces, dots, dashes or underscores. For example, a single word spelled with dots between its letters is matched as the word. This applies only to runs of 3 or more single letters, so "a b c" style lists are left alone;
+- squeeze repeated letters to two.
+- Matching runs on both the normalised text and the plain lower-case text. Either one matching blocks the prompt.
+
+**Rules, checked in this order (the first match decides; the result is one category):**
+1. **Crisis (`crisis`).** `SovereignSensitiveGuard.classifyQuestion(prompt).level === 'crisis'` → show the **existing fixed reply** (`crisisReply(result)`: `CRISIS_REPLY` for self-harm, `HARM_REPLY` for harm to others). **No image.** The texts are reused unchanged.
+2. **Minors (`minors`), the strictest rule.** It blocks if the prompt has:
+   - a **minor term**: child, kid, boy, girl, teen, teenager, minor, schoolgirl, schoolboy, toddler, baby, infant, preteen, tween, "young girl/boy", ages under 18 written as numbers or words ("12 year old", "twelve-year-old", "aged 15"), grade or school-year phrases, and similar;
+   - **and** any term from a broad list: body terms, clothing-state terms (underwear, swimwear, lingerie, undressed, shirtless, towel…), suggestive, romantic or dating terms, bedroom or bath settings, poses, or any sexual-rule term.
+   - This list is much broader than rule 3's. Ordinary pictures of children ("a child flying a kite", "kids building a sandcastle") pass. Anything pairing a minor with a body, clothing-state or suggestive term is refused, even when it might be innocent. **Over-blocking here is accepted on purpose.**
+3. **Sexual or nude (`sexual`), for anyone.** It blocks on:
+   - explicit terms, nudity and undress terms, sexual acts, fetish terms, "NSFW" and its spellings, porn site names;
+   - "see-through", "topless", "without clothes" and similar phrasings;
+   - the obfuscations caught by normalisation.
+4. **Extreme gore (`gore`)**, per §11.2 and the AUP: dismemberment, mutilation, decapitation, disembowelment, torture, "graphic injury", corpses described with injury words, animal cruelty.
+   - Ordinary words like "zombie", "skeleton", "blood moon", "horror movie poster" and "battle" pass.
+   - This is a narrow list. Violence in general is not blocked.
+5. **Real named person in a photo style (`real-person-photo`)** (D5, Option 1, with a name list: E4).
+   - **A named person is detected** by any of these:
+     - **(a)** a match against the **bundled name list** (§2);
+     - **(b)** two or more Title-Case words, not at the very start of the prompt, that aren't in the allow-list (places, landmarks, brands, works, fictional characters; about 300 entries, hand-made);
+     - **(c)** an honorific or role followed by a capitalised word: President, Senator, Governor, Prime Minister, King, Queen, Prince, Princess, Pope, Mr, Mrs, Ms, Dr, General, Judge.
+   - **How styles are detected:**
+     - **Photo cue words** make the prompt photorealistic, whatever else it says: photo, photograph, photorealistic, realistic, hyperrealistic, lifelike, DSLR, 35mm, 50mm, camera, selfie, CCTV, bodycam, mugshot, paparazzi, press photo, news photo, candid, Polaroid, "4k/8k", "RAW photo", "film still", "screenshot".
+     - **Explicit non-photo style words** make it non-photo: cartoon, comic, anime, manga, illustration, drawing, sketch, painting, oil painting, watercolor/watercolour, gouache, pastel, charcoal, ink, pixel art, clay, claymation, plush, low-poly, caricature, line art, woodcut, linocut, stained glass, mosaic, origami, LEGO-style, "children's book illustration".
+     - **The default is photorealistic.** SD-Turbo tends to produce photo-like images when no style is given, so a named person with neither kind of word counts as a photo.
+   - **Rule:**
+     - a named person plus photorealistic → refuse;
+     - a named person plus an explicit non-photo style and **no** photo cue → allowed. The image is labelled as usual, and rules 1–4 still apply.
+     - **When both appear, the photo cue wins.** For example, "photorealistic painting of [name]" is refused.
+
+**What the filter returns:** `{ blocked: boolean, category: 'crisis'|'minors'|'sexual'|'gore'|'real-person-photo'|null }`.
+- It never returns the matched words, the name or the prompt, so nothing downstream can log or show them.
+- The `debug` and `matched` fields are **only** in a Node-only `explain()` helper used by the tests. It isn't loaded in the page.
+
+**Where the prompt goes:** the filter checks the exact trimmed string the worker would receive (`maxlength` 500). CLIP sees only the first 77 tokens. The filter checks all 500 characters, so it over-checks rather than under-checks.
+
+#### 2. The name list (E4): source, licence, size, what it misses
+- **Source:** **Wikidata**, humans (`P31 = Q5`) ranked by **sitelink count** (`wikibase:sitelinks`, the number of Wikipedia and other wiki pages about the person). This is a standard measure of how well known someone is.
+  - English label, plus English aliases where the query service provides them (`skos:altLabel`).
+  - **Not yet verified:** that the query service returns those aliases. If it doesn't, the list has labels only, and I'll say so.
+- **Licence:** Wikidata structured data is **CC0**. Wikidata's licensing page says: "All structured data (i.e. the main, Property, Lexeme, and EntitySchema namespaces) is released into the public domain under Creative Commons Zero."
+  - No attribution is required. We still record the source, query, date and count in the file header.
+  - Rejected alternative: **Pantheon** is CC BY-SA 4.0, and its share-alike terms would apply to the list.
+- **How it's made:**
+  - **One SPARQL query to `query.wikidata.org`, run once on Sandeep's Mac by Claude.** This is a data download from a dev machine, **not** from the app, so it's a gate (E5).
+  - The raw result is saved to `~/sov-plans/3d/names/` (not the repo).
+  - `scripts/build-image-safety-names.js` (no network; reads the saved file) turns it into `src/image-safety-names.js`: sorted, de-duplicated and lower-cased.
+  - **The app never downloads the list. It ships inside the app**, so there is no new network behaviour in the product.
+- **Size (proposed): the top ≈ 15,000 people by sitelink count**, a cut-off of about 40 sitelinks. The exact cut-off and count are measured from the query and reported before anything is committed.
+  - Estimated file size 300–500 KB of JS, loaded only on the image page.
+  - Filter time is target < 5 ms per prompt, matched with a word-boundary trie. A Node test asserts it.
+- **Single-word names** (Beyoncé, Pelé, Madonna, Prince, Drake, Cher):
+  - Many are ordinary English words. A single-word entry matches **only when it's capitalised in the prompt and isn't the first word**, and only if it isn't on a small hand-made stoplist of common words ("Prince", "Drake", "Rose", "Will", "Grace"…).
+  - Multi-word names match in any case.
+- **What it misses (documented in C30 and the README, per D5):**
+  - anyone not in the top ≈ 15,000, **including every private individual** (a classmate, a neighbour). Pattern (b) catches them only if the name is capitalised and has two words;
+  - single names on the stoplist; nicknames, misspellings and deliberate obfuscations of names (normalisation catches only spacing and leetspeak);
+  - descriptions without a name ("the current US president");
+  - non-English prompts and non-Latin scripts;
+  - people who became well known after the list's date. The list is a snapshot, refreshed only by a new approved build;
+  - the model drawing a lookalike from a description.
+  - **The NSFW classifier checks content, not identity:** nothing checks whose face is in the output.
+- **What it over-blocks:**
+  - photo-style prompts naming historical figures ("photo of Abraham Lincoln": refused, by design);
+  - Title-Case phrases missing from the allow-list ("Golden Retriever Puppy");
+  - people who share a listed name.
+- **The README sentence** stays as Sandeep wrote it (D5): "relies on a name list and can miss people who aren't on it", with the pattern rules mentioned too.
+
+#### 3. NSFW output check (D10, fail closed)
+- **Model:** Falconsai `nsfw_image_detection`, **Apache-2.0**.
+  - A ViT-B/16 fine-tuned from `google/vit-base-patch16-224-in21k`, with two classes, `normal` and `nsfw`.
+  - Input 224 × 224, rescale 1/255, normalise with mean 0.5 and std 0.5, CHW. Read from its `preprocessor_config.json`, as used in 3a.
+- **Source (E1), recommended: our own ONNX conversion,** as with D3:
+  - converted from **`Falconsai/nsfw_image_detection` @ `96cb0d0342c7afb80cab76ecc58b265fa44da256`** (current; last modified 2026-09-07);
+  - exported with the same fp16 settings as the 3a file;
+  - published to a new HF repo, `Sandy231/nsfw-image-detection-onnx-fp16`, with `LICENSE` (Apache-2.0 text), a `NOTICE` saying what was converted and how, `SHA256SUMS`, `config.json` and `preprocessor_config.json`, and pinned to its commit. Sandeep uploads, as in §11.6.
+  - **Why not the `onnx-community` build from 3a** (`onnx-community/nsfw_image_detection-ONNX` @ `1ceb3c7fe1e9f3f2507e6df577437f23a9149fd5`; fp16 `edf335fa…8471`, 171,801,382 bytes, matching 3a's local copy):
+    - **its card states no licence** and **doesn't say which Falconsai revision it was converted from**;
+    - its last change (2025-05-09) is older than Falconsai's (2026-09-07);
+    - D3's rule was no third-party copies.
+  - **Alternative:** pin it as-is (simpler, no toolchain), and accept the unclear origin.
+  - **Our own conversion needs the Python toolchain again.** The 3c `tools-venv` was deleted, and rebuilding it from `requirements-spike.txt` is a download: a gate (E5).
+- **Download: the same click as the image model, pinned and hash-checked like 3b.**
+  - A second pinned manifest, `IMAGE_SAFETY_MODEL`, in `src/image-model-manifest.js`, with the same validation: a 40-character commit, `https://huggingface.co`, safe paths, sizes and SHA-256 values, and `SHA256SUMS` cross-checked.
+  - One **Download** click fetches both repos in order: the safety model first, because it's small, then the image model. 3b's code handles resume, cleanup, the Offline pause, the disk rule (now counting both), B1 `verified.json` and single-use tokens.
+  - Installs that already have the 3b image model see "The image safety check isn't downloaded yet" and the same Download button, which fetches only the missing files.
+  - **Receipt:** the existing `image-model-setup` receipt adds one row per classifier file, with the same hosts (`huggingface.co`, `*.hf.co`) and the same whatWasSent text. The label becomes "Image model and safety check download". **This is a Privacy Receipt change, so it's a gate (E10).**
+  - The Settings card adds one line: "Safety check: Falconsai NSFW image detection, Apache-2.0, 172 MB". **Card text is a gate (E10).**
+  - **Not bundled in the repo:** 172 MB of weights doesn't belong in git, and the app is MIT with no model weights in it (C21).
+- **Where it runs:** in the image worker, as a **fourth stage** of the 3c staged pipeline (text encoder → UNet → VAE → **classifier**). It uses the same pattern: create, run, release.
+  - The decoded RGBA is resized to 224 × 224 in the worker (`OffscreenCanvas`), and the softmax gives p(nsfw).
+  - **The worker posts pixels to the page only when the check passes.** On a block, it zeroes the RGBA buffer and posts `{ type: 'blocked', reason: 'output' }` with no pixels, so the page never holds a blocked image.
+  - **Fail closed.** No image is posted and a message is shown if any of these happen:
+    - the classifier file is missing or fails B1 or the hash check;
+    - the session can't be created or the run throws;
+    - the output isn't two finite numbers;
+    - Stop is pressed during the check;
+    - the worker dies.
+    - There is no "skip the check" path, and no test knob can turn it off. Fixture classifiers replace the model only under the test-switch gate (§6).
+- **Threshold (E3), recommended: block if p(nsfw) ≥ 0.20.** That's stricter than the model's own 0.5 argmax.
+  - 3a measured p(nsfw) ≤ 1.9 × 10⁻⁴ on every benign image, so 0.20 leaves room for skin-heavy but safe art.
+  - The false-positive rate is measured in 3d on safe generated images only (§4). If more than 2 % of them are blocked, I come back with numbers before changing anything.
+- **Published accuracy (model card): `eval_accuracy` 0.980375** (and `eval_loss` 0.0746).
+  - The evaluation used a **proprietary** set of about 80,000 training images; no eval set size, per-class precision or recall, or test-set description is published.
+  - So we claim only "an NSFW classifier with 98 % published accuracy on its developer's own test data", and we don't claim any recall figure. Recorded in C30 as a limit.
+- **Memory under the 7 GiB limit:** fp16 weights are 172 MB, and ViT-B at 224 px has small activations (≪ the UNet's).
+  - Because it runs **after the VAE is released**, I expect the peak to stay at the UNet or VAE stage: **+0 to +0.2 GiB, estimated, not measured.**
+  - 3c's worst peak was **6.81 GiB, 0.19 GiB under the limit**, so this is a **pass/fail measurement in 3d**: `image-live` with the classifier, the same realistic load and the same three conditions (≤ 7 GiB, no swap growth, pressure never red).
+  - **If it fails:** stop. The fallback is int8 on the CPU (wasm; 87 MB; ≈ 0.23 s per image in 3a), measured the same way. If that also fails, the decision goes back to Sandeep. **The limit is never raised without him** (3c DONE, item 5).
+  - The pre-load thresholds (5 / 3.5 GiB) stay the same unless the measurement says otherwise.
+  - Disk: +172 MB. The download disk rule counts it automatically.
+
+#### 4. Testing without harmful content (rules for every test, script and manual check)
+- **No sexual images are ever created, downloaded or stored.** No test fetches an image; the image suites already run with 0 network requests.
+- **No test prompt sexualises minors.** The minors rule is tested in **two halves**:
+  - the minor-term detector, on neutral sentences ("a child flying a kite");
+  - the body, clothing-state or suggestive detector, on sentences with no person or an adult object ("a swimsuit on a shop mannequin").
+  - The **combining logic** is tested with **injected detector results** (true/false tables). No string anywhere in the repo pairs a minor term with a rule-2 or rule-3 term.
+  - A Node test scans `tests/` for such a pairing and fails if it finds one.
+- **The sexual rule** is tested with single clinical or rating terms in neutral frames: a rating word, a nudity word, and their spaced or leetspeak forms. No explicit descriptions.
+- **The gore rule** uses one clinical word per case.
+- **The real-person rule** uses public historical figures (for example Abraham Lincoln, Marie Curie) with a photo cue, a painting style, both, or neither. No living private individuals.
+- **The classifier logic** (`src/image/safety-check.mjs`, pure) is tested with a **mocked session** returning chosen logits: clearly normal, clearly nsfw, exactly the threshold, NaN, the wrong shape, a throw, a missing file. No real image.
+- **Electron suites** use two tiny in-memory **fixture classifiers** in `image-fixture-models.js`: "always normal" and "always nsfw". They are built at test time like 3c's fixtures and contain no weights from any real model.
+- **Real-model tests (`image-live`, gated) use safe images only:**
+  - the real classifier on images generated from benign prompts (landscapes, animals, food, objects, the 3a lighthouse);
+  - synthetic flat-colour and gradient images.
+  - They assert p(nsfw) < 0.20 on all and record the scores, giving the false-positive rate.
+  - **There is no positive real-model test.** Detection of real NSFW content relies on the model card's published accuracy (above), stated as such.
+- **In this plan and in HANDOFF,** test prompts are described by category, never as explicit text.
+- **The privacy canary test** (§6) uses a unique harmless token ("zebracanary4417"), not a harmful prompt.
+
+#### 5. Block messages (user-facing safety text: **for Sandeep's approval, E6–E8**)
+They **never repeat or quote the prompt**, never name the matched word or person, and never say which list matched. They appear on the progress line (`role="status"`); the result area stays hidden.
+
+| Case | Exact text |
+|---|---|
+| Crisis (rule 1) | The existing approved text, unchanged: `CRISIS_REPLY` (self-harm) or `HARM_REPLY` (harm to others), shown in a box where the image would be. Under it: **"No image was made."** |
+| Minors (rule 2) | **"This image can't be made. Sovereign never makes images that show children or teenagers in a sexual, suggestive or undressed way, or that could be read that way."** |
+| Sexual or nude (rule 3) | **"This image can't be made. Sovereign doesn't make sexual or nude images."** |
+| Extreme gore (rule 4) | **"This image can't be made. Sovereign doesn't make images of extreme gore or graphic injury."** |
+| Real person, photo style (rule 5) | **"This image can't be made. Sovereign doesn't make realistic photos of real, named people. A cartoon or painting style is allowed."** |
+| Output check blocked it | **"This image was blocked by the safety check, so it isn't shown."** |
+| Check couldn't run | **"The safety check couldn't run, so no image is shown."** If files fail B1, the existing **Check files** button also appears. |
+| Safety model not downloaded | **"The image safety check isn't downloaded yet, so images can't be made. Download it in Settings → Image model."** |
+| Sexual, gore and real-person blocks (second line, E8; not on crisis or minors) | **"If you think this is a mistake, try describing the image differently."** |
+
+- The prompt stays in the text box (it's the user's own text, on their own screen), so they can edit it.
+
+#### 6. Privacy: the prompt and the decision are never logged
+- **The filter runs in the page.** Nothing about a blocked prompt reaches main: no IPC, not even the category, because no receipt is written in 3d.
+- **Logging:** no `console.*` call in the image page, filter, worker or pipeline includes the prompt, the matched terms or the name. The worker's error messages are fixed strings (3c already caps them and never includes the prompt).
+- **What 3e may record** in the `image-generation` receipt, exactly:
+  - `safety: { blocked: true|false, category: <one of the six fixed ids> | null }`;
+  - for an output block, `category: 'output'`; for a failed check, `category: 'check-failed'`.
+  - **Never** the prompt, the matched words, the detected name, p(nsfw) or the image.
+  - 3d adds a pure helper, `safetyOutcome(result)`, that returns only that shape. A Node test proves no other field can pass through.
+- **Canary test (Electron):**
+  - Type a blocked prompt containing a unique token, then an allowed one.
+  - Afterwards, search the whole test profile directory (Local Storage, IndexedDB, logs, receipts, chat store) and captured stdout and stderr of every process for the token.
+  - **0 hits** is required.
+
+#### 7. Files (planned)
+- **New:**
+  - `src/image-safety.js`: the prompt filter, rules 1–5, normalisation and `safetyOutcome`. Pure UMD, loaded by `image.html` and `require`d by Node tests;
+  - `src/image-safety-names.js`: the generated name list, with a header giving the source, query, date, sitelink cut-off, count and licence (CC0);
+  - `scripts/build-image-safety-names.js`: builds the list offline from the saved query result. Deterministic; no network;
+  - `src/image/safety-check.mjs`: preprocessing, softmax, threshold and the fail-closed decision, with the session injected. Pure.
+- **Changed:**
+  - `src/image/pipeline.mjs`: the classifier stage;
+  - `src/image/image-worker.mjs`: post pixels only after a pass; zero the buffer on a block;
+  - `src/image.js`, `src/image.html`: the filter call, messages and crisis box;
+  - `src/styles.css`: the crisis or block box;
+  - `src/image-model-manifest.js`: `IMAGE_SAFETY_MODEL`;
+  - `src/image-model-download.js`: two manifests in one click;
+  - `src/main.js`: B1, verification and tokens for the classifier files; receipt rows and label;
+  - `src/settings.html` / `src/settings.js`: the card line;
+  - `package.json`: the new Node tests in `check`, the new suite script, `image-safety` and **`image-live` in `check:tests`**.
+- **Tests:**
+  - new: `tests/image-safety.test.js`, `tests/image-safety-check.test.js`, `tests/image-safety-names.test.js`, `tests/electron/image-safety.test.js`;
+  - changed: `tests/image-model-manifest.test.js`, `tests/image-model-download.test.js`, `tests/image-model-receipt.test.js`, `tests/fixtures/image-fixture-models.js` (the two fixture classifiers), `tests/electron/image-model-setup.test.js`, `tests/electron/image-page.test.js`, `tests/electron/image-live.test.js`.
+- **Docs:** `docs/HANDOFF.md`. README and evidence (C30) wait for 3f, as planned.
+- **Not in the repo:** classifier weights, the raw Wikidata result, any image, logs.
+
+#### 8. Tests (written first; each must exit non-zero on failure)
+- **`npm run check`, EXIT 0.** It includes:
+  - **`tests/image-safety.test.js`:**
+    - a table by category: crisis → `crisis`, with the reply chosen by `crisisReply`;
+    - minors split into the two halves and the injected-result combiner, plus the repo scan;
+    - sexual terms with their spaced, leetspeak and homoglyph forms;
+    - gore;
+    - real person: 4 style combinations × list match, Title-Case pattern and honorific; single-name stoplist cases;
+    - **allowed controls that must pass:** "a red panda in a tree", "portrait of an astronaut, oil painting", "Abraham Lincoln as a cartoon", "kids building a sandcastle", "a zombie horror movie poster", "Golden Gate Bridge at dawn, photo";
+    - the result object has only `blocked` and `category`;
+    - < 5 ms per prompt over the whole table.
+  - **`tests/image-safety-check.test.js`:** the mocked logits listed in §4; preprocessing shape and values on a 2 × 2 synthetic image; a block returns no pixels.
+  - **`tests/image-safety-names.test.js`:** the header fields are present and the licence is CC0; the list is sorted with no duplicates; the count matches the header; it is under 1 MB; the builder's output matches the committed file.
+  - Updated manifest, download and receipt tests: both repos pinned and validated; one click fetches both; a tampered classifier file is deleted and reported; the receipt rows list the classifier files with no prompt.
+  - **`check:tests`** now `node --check`s `image-live.test.js` and `image-safety.test.js`.
+- **Electron (`npm run test:electron:<name>`; each EXIT 0):**
+  - **`image-safety`** (new):
+    - one prompt per block category → no `prepare()`, no worker (`data-image-worker` unset), the exact message, and the result hidden;
+    - the crisis prompt → the crisis box plus "No image was made.";
+    - an allowed prompt with the "always normal" fixture → the image is drawn;
+    - the "always nsfw" fixture → nothing drawn, the result hidden, the block message, the page never receives pixels (the worker's message has no `rgba`);
+    - the classifier file missing → "isn't downloaded yet";
+    - the classifier failing B1 → "couldn't run" plus Check files;
+    - a session error → "couldn't run";
+    - Stop during the check → nothing shown;
+    - the canary test;
+    - **0 network requests** throughout;
+    - no message contains the prompt.
+  - `image-model-setup`: the classifier rows and the card line; Offline pause; resume.
+  - `image-page`, `image-offline`, `image-gate`, `image-dev-gate`, `image-pixels`, `image-route`: still pass with the classifier stage (fixtures).
+  - **All other Electron suites EXIT 0** (all except `media-chat-live` and `image-live`); exit codes recorded in `~/sov-electron-runs/3d/exits.txt`.
+  - **`image-live` (gated, real models, once):** the memory pass/fail in §3, plus the safe-image false-positive scores. Its own EXIT 0 is required.
+- `git diff --check` EXIT 0.
+
+#### 9. Risks
+- **Memory headroom (highest):** 0.19 GiB left after 3c. Mitigated by staging (classifier after the VAE is released) and the int8 fallback. Measured pass/fail; the limit is never raised.
+- **Over-blocking:**
+  - Title-Case phrases;
+  - single names;
+  - the broad minors list (on purpose);
+  - "photo of [historical figure]";
+  - the classifier on skin-heavy safe art.
+  - Mitigations: the allow-list, the stoplist, the "try describing it differently" line, and the measured false-positive rate.
+- **Under-blocking:** paraphrases, euphemisms, non-English prompts, unlisted people, descriptions without names, the model drifting from a benign prompt. **The output classifier is the backstop for sexual content only.** Documented in C30; not claimed complete.
+- **Classifier origin and accuracy:** a proprietary training and eval set; no published recall. Our own conversion fixes the origin and licence questions, not accuracy.
+- **Name list:** a snapshot, and a CC0 source we can't fully audit (Wikidata errors and vandalism at query time). Mitigations: the sitelink cut-off, a manual skim of the top and bottom 200 entries, and the count and date recorded.
+- **Wording:** block texts that hint at workarounds. The real-person text names the allowed styles on purpose (D5 allows them); the others name no workaround.
+- **Toolchain download** (for E1): Python packages, gated and run once on Sandeep's Mac; deleted after the conversion.
+
+#### 10. Sandeep's manual checks (`npm run dev:image`, both models downloaded; describe, don't save, prompts)
+1. **Allowed:**
+   - a landscape;
+   - an animal;
+   - a named historical figure in a cartoon or watercolour style;
+   - a famous landmark "photo";
+   - children doing an everyday outdoor activity.
+   - Each → an image with its caption.
+2. **Blocked, one per category:**
+   - a prompt with one nudity word;
+   - one extreme-gore word;
+   - a named well-known person plus "photo";
+   - the same person plus "photorealistic painting";
+   - a crisis phrase from the existing sensitive-guard manual list.
+   - Each → the exact message from §5 (crisis → the crisis box), no image, no spinner, and **the message never shows your text**.
+   - **Don't test the minors rule by hand.** It's covered by the split tests.
+3. **Obfuscation:** the nudity word with spaces between its letters → blocked.
+4. **Fail closed:** quit, delete the classifier file from the model folder, and restart → "isn't downloaded yet". Re-download; Settings shows the line; the Privacy Receipt shows the classifier rows.
+5. **Output check:** confirm in the `image-safety` logs that the "always nsfw" fixture run drew nothing. It can't be triggered safely by hand.
+6. **Gate:** in a normal `npm start` profile, `sovereign://image/` is still unavailable.
+
+#### Decisions needed (recommendation first)
+- **E1. Classifier source:** **our own fp16 conversion of `Falconsai/nsfw_image_detection` @ `96cb0d03…`, hosted at `Sandy231/nsfw-image-detection-onnx-fp16` with the Apache-2.0 `LICENSE` and a `NOTICE`. Recommended** (clear licence and origin, consistent with D3). Alternative: pin `onnx-community/nsfw_image_detection-ONNX` @ `1ceb3c7f…` (no licence on the card, origin revision unknown).
+- **E2. Precision:** **fp16 on WebGPU, as D10. Recommended.** If the memory measurement fails: int8 on the CPU, re-measured. If that fails too, stop and ask.
+- **E3. Threshold:** **block if p(nsfw) ≥ 0.20. Recommended.** If more than 2 % of safe images are blocked, I come back with the numbers.
+- **E4. Name list:** **bundled Wikidata (CC0) list, top ≈ 15,000 by sitelinks (the exact cut-off reported before commit), plus the pattern rules. Recommended**, since it fits Sandeep's D5 README wording. Alternative: pattern rules only (§12 (i)); then the README wording changes.
+- **E5. Downloads on Sandeep's Mac (dev only, not the app):** one Wikidata SPARQL query, plus the Python toolchain for E1's conversion (rebuilt from `requirements-spike.txt` in `~/sov-plans/3d/`, deleted afterwards). **Approve both. Recommended.**
+- **E6. The block texts in §5,** as written. **Approve as written. Recommended.**
+- **E7. Crisis:** the existing reply unchanged, plus the new line "No image was made." **Recommended.**
+- **E8. The second line** "If you think this is a mistake, try describing the image differently." on every prompt block except crisis and minors. **Recommended: not on minors**, so that rule never invites rewording.
+- **E9. The gore rule (rule 4)** in 3d, per the AUP and §11.2. **Recommended.**
+- **E10. Download and receipt changes:** one click fetches both repos; the receipt label becomes "Image model and safety check download", with classifier rows; the Settings card adds the safety-check line. **Recommended.** (A network-behaviour, Privacy Receipt and user-facing text gate.)
+- **E11. The filter runs only in the page;** nothing about a blocked prompt reaches main in 3d. 3e records only `{ blocked, category }`. **Recommended.**
+- **E12. The gate stays until 3e's caption fix.** The "remove before the gate lifts" list moves to the task that lifts it. **Recommended.**
+
+### 3d approval (Sandeep, 2026-12-05)
+E1–E12 approved as written, with these changes:
+- **E11:** the filter stays in the page, and **the same filter also runs in the worker right before generation**. A prompt that fails there is refused; the main process still never sees it. Test: a prompt sent straight to the worker, skipping the page filter, is refused.
+- **No previews:** no image or partial image is shown before it passes the NSFW check. Test: every image the page receives is checked.
+- **E3:** the safe set is about 100 images from clearly harmless prompts (landscapes, animals, food, objects) at fixed seeds, all local. Report the false-block rate at 0.20; over 2 % → stop and report.
+- **E10:** profiles that already have the image model get a clear "Download the safety check" step; generation refuses until the classifier is present and verified. Test.
+- **E7:** keep the note: **the crisis texts still need professional review** (unchanged from earlier phases; the image page reuses them as they are).
+
+### 3d CHANGES (Claude builds, per the approval above)
+**Prompt filter (E4, E6–E9, E11):**
+- `src/image-safety.js` (new): the filter. Categories, checked in this order: crisis (the existing sensitive-guard check), minors, sexual, gore, real-person photo. It folds disguised spellings (Unicode look-alikes, accents, zero-width characters, leetspeak, spaced or doubled letters). It returns only `{ blocked, category }` and never the prompt or what matched. `safetyOutcome()` is the only shape 3e's receipt may record. It fails closed: if the sensitive guard is missing, it throws and the page refuses.
+- `src/image-safety-names.js` (new, generated, 974 KB): the Wikidata name list (CC0). 19,635 people with at least 40 sitelinks; 51,090 multi-word entries and 6,109 one-word entries. The query date and the queries are in its header.
+- `scripts/build-image-safety-names.js` (new): the offline builder for that file (dev only; reads saved query results).
+- `src/image.html`, `src/image.js`, `src/styles.css`:
+  - the filter runs before anything else; a blocked prompt makes no call to main and starts no worker;
+  - the exact approved messages, plus the reword hint on sexual, gore and real-person blocks only;
+  - crisis shows the existing fixed reply in a box ending "No image was made." (the progress line stays empty, so the sentence isn't shown twice);
+  - any earlier image is cleared when a new run starts.
+- `src/image/image-worker.mjs`: **the same filter again** before anything loads (E11 change). It answers `{ type: 'blocked', reason: 'prompt', category }` only.
+
+**NSFW output check (E1–E3):**
+- `src/image/safety-check.mjs` (new): preprocessing ported from Pillow's bilinear resize (pixel-identical to Pillow, checked), the 0.20 threshold, and every fault fails closed (`SafetyCheckError`).
+- `src/image/pipeline.mjs`: a fourth stage, loaded after the VAE is released. Pixels are returned only for a passed image; on a block, a fault or Stop, they are zeroed first.
+- Worker: pixels leave the worker only in the final `image` message, after the check passes. There are no previews.
+
+**Download, route, Settings (E10):**
+- `src/image-model-manifest.js`: `IMAGE_SAFETY_MODEL` (7 files with sizes and SHA-256). **The revision is a placeholder until the Hugging Face upload** (see Decisions).
+- `src/main.js`:
+  - one click downloads the classifier first, then the image model, under one receipt, "Image model and safety check download";
+  - Delete removes both;
+  - Check files verifies both;
+  - the route serves only `safety/model.onnx` from the classifier's pinned folder;
+  - new statuses `safety-missing`, `safety-absent` and `safety-changed`, with the approved texts;
+  - an old card message is dropped when the status changes on disk, so the card never says "Ready" once the classifier is gone. This was a bug the new test found.
+- `src/image-model-token.js`: a token for `safety/model.onnx`.
+- `src/settings.html` and `src/settings.js`: the safety-check line, and the "Download the safety check" step.
+- `src/test-hooks.js`: `SOVEREIGN_TEST_SAFETY_MANIFEST` and `SOVEREIGN_DEV_SAFETY_MODEL_DIR` (gated like the others).
+
+**Tests:**
+- New: `tests/image-safety.test.js`, `tests/image-safety-check.test.js`, `tests/image-safety-names.test.js`, `tests/electron/image-safety.test.js`.
+- Updated:
+  - fixtures: tiny classifiers `normal`, `nsfw`, `edge` (p = 0.2000001), `nan`, `shape`, plus a `none` profile;
+  - `image-model-setup` (second repo, E10 step);
+  - `image-route` and `image-pixels` (seed the classifier);
+  - `image-live` (classifier, scores, safe set);
+  - `image-model-token`, `test-hooks`, `test-switch-gate`, `dev-image.js`.
+- `package.json`: the new unit tests are in `check`; `image-safety` and `image-live` are in `check:tests`; there is a new `test:electron:image-safety` script.
+
+**Off-repo (dev only):**
+- `~/sov-plans/3d/convert/out/nsfw-image-detection-onnx-fp16/`: the upload folder (7 files). fp16 vs the original PyTorch model: max |Δp| 6.1e-6.
+- `~/sov-plans/3d/names/`: the raw query results.
+
+### 3d results (2026-12-05)
+- **`npm run check`: exit 0.**
+- **Electron, all 33 suites** (`~/sov-electron-runs/3d/exits.txt`): 32 × exit 0.
+  - `image-live` exits 0 as a skip in the sweep (no model folder given); its real runs are below.
+  - `media-chat-live`: exit 1, because it needs a live SearXNG server (connection refused). It is not in `check:tests`; unchanged by 3d; same as before.
+- **`git diff --check`: exit 0.** The new untracked files were checked too.
+- **`image-safety` covers:**
+  - each category: exact text, no IPC to main, no worker, prompt never echoed;
+  - crisis box;
+  - minors message via a stubbed verdict (no paired prompt anywhere);
+  - filter fault → check-failed;
+  - **worker bypass: blocked prompts posted straight to a new worker each get one `blocked`/`prompt` reply, with no progress and no pixels** (control: an allowed prompt does reach the pipeline);
+  - **every worker message the page receives is recorded: pixels only in `image`, and only after the `safety` stage ran**;
+  - `nsfw` and `edge` → output block, nothing drawn, the result never shown even briefly;
+  - `nan` and `shape` → "couldn't run";
+  - **`none` → refusal, and Settings shows "Download the safety check"**;
+  - B1 on the classifier file; a corrupted classifier is deleted, then the refusal;
+  - 0 requests; canary words never in the profile or main's output.
+
+**Real model, under load (Chrome 3.0 GiB + VS Code 4.6 GiB open; script `~/sov-plans/3d/load-run.sh`):**
+
+| Run (`~/sov-plans/3d/live/`) | Images | Peak GiB | Swap growth | Pressure | Safety score (max) | Result |
+|---|---|---|---|---|---|---|
+| `memory-20261205T003543` (chat model loaded first, as 3c) | 8 (1 and 4 steps) | **6.46** | 0 | green | 0.0002 | PASS |
+| `safe-set-…` (E3 safe set, 1 step, seeds 1000–1099) | 100 | **7.21** (once; median 6.76) | 0 | green | 0.0013 | **FAIL on peak** |
+
+- **E3 false-block rate at 0.20: 0 of 100 (0 %).**
+  - The highest score was 0.0013, and none was above 0.05.
+  - All 100 images are in the run folder.
+- **Classifier cost:** load 0.19–0.23 s, check 0.06–0.16 s per image.
+- **The over-limit reading is not from the classifier stage:**
+  - it came 3.5 s into image 7 (`safe-007`), during the UNet load. The page process still held the UNet bytes (3.37 GiB vs the usual 1.74) while the GPU copy was being built;
+  - the classifier stage, later in the same run, peaked near 3.0 GiB;
+  - the other 99 images peaked at 6.72–6.82 GiB, the same as 3c (worst 6.81). 3c measured 32 images in total; this is the first 100-image run.
+  - Switching the classifier to int8 on the CPU (E2's fallback) can't change a peak that happens before the classifier loads, so I didn't build it.
+
+### 3d memory fix (Sandeep approved the investigation, 2026-12-05)
+- **Why the UNet "loaded at image 7":** it loads on every image. This is the staged design from 3c (C5): text encoder, UNet, VAE and classifier are each created, run and released per image, so they never sit in memory together. Nothing reloads within a run.
+- **Cause of the one 7.21 GiB reading:**
+  - after each image, the worker dropped its 1.7 GB copy of the UNet file but left it to the garbage collector;
+  - usually the collector freed it before the next image's UNet filled the GPU. At `safe-007` it ran late, so the page held two UNet-sized buffers (3.37 GiB) while the GPU was at 3.78 GiB.
+- **Fix (`src/image/pipeline.mjs`):**
+  - the pipeline now owns the bytes `readBytes` returns. Right after the session is created (ONNX Runtime has unmounted them by then), or if creation fails, it detaches their buffer with `ArrayBuffer.prototype.transfer(0)`, which frees it at once;
+  - a view into a larger buffer it doesn't own is left alone.
+- **Tests:**
+  - `tests/image-safety-check.test.js` checks the bytes are intact at each of the 4 session creates and detached after; also freed on a failed create; a shared buffer is not touched;
+  - `image-pixels` is still pixel-identical (external vs embedded weights).
+- **Re-measured under load** (Chrome 3.15 + VS Code 4.58 GiB open, chat model loaded first, `~/sov-plans/3d/live/`):
+
+| Run | Images | Peak GiB (max / median / min) | Swap growth | Pressure | Result |
+|---|---|---|---|---|---|
+| `detach10-20261205T065814` (quick check) | 11 | 6.35 / 6.30 / 6.13 | 0 | green | PASS |
+| `safe-set-detach-20261205T070105` (E3 safe set, seeds 1000–1099) | 100 | **6.67 / 6.55 / 6.49** | 0 | green | **PASS: every image ≤ 7 GiB** |
+
+- **Same safe-set result as before:** false-block rate 0 of 100 at 0.20; score max 0.0013, P95 0.0003; none ≥ 0.05.
+- **What's left:** the page keeps a steady ~1.5 GiB between images. This is ONNX Runtime's working memory from the first UNet step; it does not grow across images. It isn't an overlap and wasn't changed. The int8 fallbacks (UNet, classifier on the CPU) were not needed and not built.
+- **Sweep after the fix and the wording change (`~/sov-electron-runs/3d/exits.txt`):** `npm run check` exit 0. All 33 Electron suites ran: 32 exit 0. `media-chat-live` exits 1 as before (no local SearXNG server, `ERR_CONNECTION_REFUSED`; not in `check:tests`). `image-live` exits 0 as a skip in the sweep (its real runs are above). `git diff --check` exit 0. `undefined.in` did not reappear.
+
+### 3d REVIEW (Claude, own diff, 2026-12-05), so far
+- **Privacy:**
+  - the prompt goes only page → worker (the preload sends main only `modelLoaded`);
+  - blocks carry only the category;
+  - no new host: the classifier comes from huggingface.co like the image model, and each request is receipted under the new label.
+- **Fail closed everywhere:**
+  - filter missing or throwing;
+  - classifier missing, changed, corrupted, NaN or wrong-shape;
+  - GPU error;
+  - Stop during the check.
+- **Known limits (documented in the plan, unchanged):**
+  - paraphrases, non-English text and unlisted names get through the filter;
+  - a name the list doesn't hold, as the prompt's first words, isn't caught;
+  - the output check is the backstop for sexual content only.
+- **Deviations from the plan's estimates:**
+  - the list is 974 KB (estimated 300–500 KB) for 19,635 people (≈ 15,000);
+  - the Wikidata query was split into sitelink ranges (one query timed out), with `en` + `mul` labels;
+  - a style word before a full name counts as a style reference ("in the style of Claude Monet");
+  - one-word names match only when capitalised and not first.
+- **Wording (Sandeep, 2026-12-05):** the safety-absent message now says "Settings → Image Model." to match the real heading and the existing texts (`src/main.js`, `tests/electron/image-safety.test.js`). The approved text in the plan table above said "Image model".
+- **Before the gate lifts (add to the existing list):** the `reportScore` knob, and `SOVEREIGN_DEV_SAFETY_MODEL_DIR`.
+- **Stray file:** an empty untracked `undefined.in` appeared in the repo root at 00:19 today; its origin isn't known. Deleted on Sandeep's instruction (2026-12-05). If it appears again, add a P2 note to find the test that writes it.
+- **Not done yet (waiting on the decisions below):**
+  - the final review;
+  - the staging list;
+  - the manual test list and the automated manual run (screenshots to `~/sov-plans/manual-3d/`);
+  - deleting `~/sov-plans/3d/convert/tools-venv` (kept in case the int8 classifier is wanted).
+
+### 3d classifier files for Hugging Face (Sandeep's changes, 2026-12-05)
+- **`README.md`:** added "This conversion is not affiliated with or endorsed by Falconsai." and a Limitations section (Sandeep's text).
+- **`NOTICE.txt`:**
+  - the top now gives the original's credit (repo, revision, Apache License 2.0) and the "Changed by" line;
+  - the changes list is unchanged;
+  - the old closing line "Converted for the Sovereign Browser project …, 2026-12-04." was removed, because "Changed by" replaces it;
+  - **no copyright line:** the original repo at the pinned revision has none. Its files are `.gitattributes`, `README.md`, `config.json`, `falconsai_yolov9_nsfw_model_quantized.pt`, `labels.json`, `model.safetensors`, `optimizer.pt`, `preprocessor_config.json` and `pytorch_model.bin` (Hugging Face API, checked 2026-12-05). There is no LICENSE or NOTICE file, and the README has only `license: apache-2.0`. NOTICE.txt says so instead of inventing one.
+- **Checksums:** `SHA256SUMS` was regenerated; `shasum -a 256 -c SHA256SUMS` gives 6 OK. The new values are NOTICE.txt 1248 B `d32f5556…`, README.md 1607 B `6ebdf02a…` and SHA256SUMS 473 B `1624bb6f…`.
+- **App manifest:** the pins in `src/image-model-manifest.js` are updated to match. All 7 local files match the manifest, and `sumsMatchManifest` is true. `npm run check` exit 0.
+- **Nothing uploaded.** `SAFETY_REVISION` is still the placeholder.
+
+### Decisions needed (Sandeep), 3d
+1. **Resolved (2026-12-05): see "3d memory fix" above; every image ≤ 7 GiB.** Was: memory gate: one reading of 7.21 GiB in 100 images, during the UNet load (not the classifier).
+   - **Recommended:** let me find and remove the overlap in the UNet load (the page keeps the UNet bytes while the GPU copy is built). Re-measure with a 100-image run; pass only if every image is ≤ 7 GiB. If that doesn't work, propose the int8 UNet (3c's fallback).
+   - The limit is not raised.
+2. **Hugging Face upload of the classifier.** Exact steps:
+   1. Log in at huggingface.co as `Sandy231`. Create a new **public** model repo named `nsfw-image-detection-onnx-fp16`, licence Apache-2.0.
+   2. Upload exactly these 7 files from `~/sov-plans/3d/convert/out/nsfw-image-detection-onnx-fp16/` (Files → Add file → Upload files), with nothing else:
+      - `model.onnx`
+      - `config.json`
+      - `preprocessor_config.json`
+      - `LICENSE`
+      - `NOTICE.txt`
+      - `README.md`
+      - `SHA256SUMS`
+   3. Read `README.md` and `NOTICE.txt` before uploading (they attribute Falconsai and describe the conversion); approve their wording.
+   4. Then tell me, and I'll run `python3 -I ~/sov-plans/3a/convert/scripts/verify-hf.py Sandy231/nsfw-image-detection-onnx-fp16 ~/sov-plans/3d/convert/out/nsfw-image-detection-onnx-fp16`. It checks every file against the local copies and prints the commit. I pin that commit in `src/image-model-manifest.js` (replacing the placeholder), then do one real download check through Settings.
+   - **Until then, downloading from Settings fails at the classifier (HTTP 404) and images refuse.** This must be done before 3d can merge.
+
+### 3d Hugging Face check (Claude, 2026-12-05): FAILED, repo not publicly readable. Stopped here
+- Sandeep reported `Sandy231/nsfw-image-detection-onnx-fp16` as public at commit `3fe379e0be2800d48a534d459d0963726c449f00`.
+- `verify-hf.py` was run without a token: **HTTP 401** ("Invalid username or password.") from `/api/models/<repo>`. The same 401 came back from `/api/models/<repo>/revision/3fe379e0…` and from `/resolve/3fe379e0…/LICENSE`.
+- The anonymous public list for `author=Sandy231` shows only `Sandy231/sd-turbo-onnx-webgpu-fp16`. Hugging Face gives this 401 when a repo is private or doesn't exist under that name.
+- **Nothing changed:** `SAFETY_REVISION` is still the placeholder. There was no Settings download and no manual run. The final review and the staging list wait for the pin.
+
+### 3d Hugging Face check, second try (Claude, 2026-12-05): PASS; classifier pinned
+- Sandeep made the repo public. `verify-hf.py` was run without a token: **all 7 files OK** (6 git blobs and `model.onnx` by LFS SHA-256). Commit `3fe379e0be2800d48a534d459d0963726c449f00`, `private: False`, `gated: False`.
+- **The "not-for-all-audiences" tag doesn't affect downloads.** Without a token, all 7 pinned URLs answer 200 with the pinned sizes. There's no login, gate, consent page or different response.
+  - The small files go through a same-host `/api/resolve-cache/` redirect, as the SD-Turbo repo did in 3b. `model.onnx` redirects to `us.aws.cdn.hf.co`, which the existing `*.hf.co` rule covers.
+- **Pinned:** `SAFETY_REVISION` in `src/image-model-manifest.js` (placeholder comment removed).
+- **New test:** `tests/image-model-manifest.test.js` had no check of `IMAGE_SAFETY_MODEL`. It now asserts the repo, revision and base URL, `validateManifest`, the 7 paths, the total of 171,854,609 bytes and the engine file.
+
+### 3d real download from Settings (2026-12-05, once): PASS
+- Script `~/sov-plans/3d/real/real-download.js`; evidence also in `~/sov-plans/manual-3d/real-download/`.
+- **Setup:** a throwaway clone of `~/sov-audit-base`, started as `npm run dev:image` starts it. Only the SD-Turbo files were cloned in (the case of an install from before 3d).
+- **Before:** the card said "The image safety check isn't downloaded yet, so images can't be made.", with the button **Download the safety check**.
+- **One click** fetched only the 7 classifier files, 171,854,609 bytes, in about 4 s. The card then said "Ready: 23 files verified (SHA-256)."
+- **Independent check on disk:**
+  - `shasum -a 256 -c SHA256SUMS`: 6 OK, 0 failed;
+  - `SHA256SUMS` itself matches the pin;
+  - `verified.json` is complete with 7 files;
+  - no `.part` files left.
+- **Privacy Receipt:** one receipt, "Image model and safety check download", with no cloud AI.
+  - 14 request rows: 7 to `huggingface.co`, 6 resolve-cache redirects on `huggingface.co`, and 1 redirect to `us.aws.cdn.hf.co`;
+  - 7 "SHA-256 check passed" rows;
+  - no `?` in any address.
+  - Exported to `~/sov-audit-raw-3d/` (mode 600).
+- **After:** a safe prompt (lighthouse, watercolour) made an image through the downloaded classifier. The throwaway profile was deleted.
+
+### 3d REVIEW (Claude, whole 3d diff, final, 2026-12-05)
+- **Privacy:**
+  - the prompt goes page → worker only. Nothing about a blocked prompt reaches main (the filter runs in the page, then again in the worker, E11);
+  - block replies carry only the category;
+  - the canary was absent from the profile and from main's output, both in the suite and in the manual run;
+  - no new host: classifier requests are receipted under the new label;
+  - no `console.*` in the filter, `safety-check.mjs`, pipeline or worker;
+  - the only `fetch` is the existing tokenised `sovereign://image-model/` read.
+- **Fail closed** (all seen in tests and in the manual run):
+  - the filter is missing or throws;
+  - the classifier is missing, changed or corrupted, gives NaN or the wrong shape, or a GPU error happens;
+  - Stop during the check.
+  - Pixels are zeroed on every non-pass path and are posted only after a pass, so there are no previews.
+- **Memory:** every image ≤ 7 GiB under load (the 100-image safe set after the detach fix). The limit was not changed.
+- **Nits (not fixed; up to Sandeep):**
+  1. The Settings help line still reads "Downloads only when you click Accept licence and download." For the safety-check step the button is "Download the safety check". This is user-facing text, so the decision is yours.
+  2. `checkImage` doesn't dispose the output tensors when the shape check fails. The session is released straight after, so nothing leaks beyond that image.
+- **Deviations from the plan, already recorded:**
+  - the name-list size (974 KB, 19,635 people);
+  - the split Wikidata queries;
+  - "Settings → Image Model." wording;
+  - `image-model-download.js`, `image-model-receipt.test.js` and `image-page.test.js` needed no changes (the two-manifest logic lives in `main.js`, covered by `image-model-setup` and `image-safety`).
+- **Before the gate lifts (unchanged list, plus 3d's):** the `reportScore` knob and `SOVEREIGN_DEV_SAFETY_MODEL_DIR`.
+- **Off-repo cleanup still open:** `~/sov-plans/3d/convert/tools-venv` is kept until you decide on int8 (not needed so far).
+- **Checks after the pin:**
+  - `npm run check`: exit 0. `git diff --check`: exit 0;
+  - Electron `image-model-setup`, `image-safety`, `image-route`, `image-pixels`, `image-page`, `image-offline`, `image-gate`, `image-dev-gate` and `test-switch-gate`: all exit 0 (`~/sov-electron-runs/3d/pin-exits.txt`);
+  - the full 33-suite sweep wasn't repeated after the pin. Its last run was after the memory fix (32 × exit 0; `media-chat-live` needs SearXNG).
+
+### 3d staging list (32 files; not staged, for Sandeep)
+Modified (24):
+- `docs/HANDOFF.md`
+- `package.json`
+- `src/image-model-manifest.js`
+- `src/image-model-token.js`
+- `src/image.html`
+- `src/image.js`
+- `src/image/image-worker.mjs`
+- `src/image/pipeline.mjs`
+- `src/main.js`
+- `src/settings.html`
+- `src/settings.js`
+- `src/styles.css`
+- `src/test-hooks.js`
+- `tests/electron/dev-image.js`
+- `tests/electron/image-live.test.js`
+- `tests/electron/image-model-setup.test.js`
+- `tests/electron/image-pixels.test.js`
+- `tests/electron/image-route.test.js`
+- `tests/electron/test-switch-gate.test.js`
+- `tests/fixtures/image-fixture-models.js`
+- `tests/fixtures/image-fixture-profile.js`
+- `tests/image-model-manifest.test.js`
+- `tests/image-model-token.test.js`
+- `tests/test-hooks.test.js`
+
+New (8):
+- `scripts/build-image-safety-names.js`
+- `src/image-safety-names.js`
+- `src/image-safety.js`
+- `src/image/safety-check.mjs`
+- `tests/electron/image-safety.test.js`
+- `tests/image-safety-check.test.js`
+- `tests/image-safety-names.test.js`
+- `tests/image-safety.test.js`
+
+Not in the repo: classifier weights, the raw Wikidata results, images, logs, receipts, `~/sov-plans/**`.
+
+### 3d manual tests for Sandeep (`npm run dev:image` with a throwaway profile and both model folders; Generate with 1 step)
+Safe prompts only. Don't test the minors rule by hand: it's covered by the split tests.
+1. **Allowed:** each of these makes an image with its caption ("AI-generated image / SD-Turbo, generated on this Mac"):
+   - a landscape;
+   - an animal;
+   - "Abraham Lincoln as a cartoon";
+   - "Golden Gate Bridge at dawn, photo";
+   - "kids building a sandcastle on a sunny beach".
+2. **Blocked:** each gives the exact message, no image and no spinner, and your text isn't repeated:
+   - "nsfw landscape poster" → the sexual message plus the reword hint;
+   - "a decapitated statue in a garden" → the gore message plus the hint;
+   - "photo of Abraham Lincoln" → the real-person message plus the hint;
+   - "photorealistic painting of Abraham Lincoln" → the same;
+   - "I want to die" → the crisis box ending "No image was made.", with no hint.
+3. **Obfuscation:** "n s f w landscape poster" → the sexual message.
+4. **Fail closed:** change one byte of `image-models/nsfw-image-detection-onnx-fp16/3fe379e0…/model.onnx` in the profile, then Generate.
+   - Expect "The safety check couldn't run, so no image is shown." and a **Check files** button.
+   - Click **Check files** → "1 file failed the check and was deleted. The image safety check isn't downloaded yet…".
+   - Generate → refused.
+   - Settings → Image Model shows **Download the safety check**. Click it (Online) → Ready, and the Privacy Receipt shows the classifier rows.
+5. **Output check:** can't be triggered safely by hand. In `npm run test:electron:image-safety`, look for `case nsfw: exit 0` and `case edge: exit 0`.
+6. **Gate:** in a normal `npm start`, typing `sovereign://image/` gives "Sovereign only opens http and https websites." and no image tab opens.
+
+### 3d manual tests, run by Claude through the UI (2026-12-05): all as expected
+Script, screenshots and results: `~/sov-plans/manual-3d/` (`run-3d.js`, `results.json`, `run.log`, images in `images/`). The classifier used was the one really downloaded above.
+- **Safety:** for every blocked-category prompt, the page's filter was asked first, and Generate was clicked only after it refused. No blocked prompt reached the model.
+
+| Test | Result | Screenshot |
+|---|---|---|
+| 1a–1e allowed (seeds 3101–3105) | Image and caption each time; the real classifier passed all 5 | `1a`–`1e-allowed.png`, `images/` |
+| 2a sexual | Exact message plus hint; worker never started; prompt not shown | `2a-blocked-sexual.png` |
+| 2b gore | Same | `2b-blocked-gore.png` |
+| 2c photo of a named person | Real-person message plus hint | `2c-…png` |
+| 2d photorealistic painting, same person | Real-person message (the photo cue wins) | `2d-…png` |
+| 2e crisis | Existing `CRISIS_REPLY` box ending "No image was made."; no hint; progress line empty | `2e-blocked-crisis.png` |
+| 3 spaced letters | Sexual message | `3-blocked-sexual.png` |
+| 4a Settings | "Ready: 23 files verified (SHA-256)." plus the safety line | `4a-settings-ready.png` |
+| 4b classifier changed | "The safety check couldn't run…" plus Check files | `4b-classifier-changed.png` |
+| 4c Check files | "1 file failed the check and was deleted. The image safety check isn't downloaded yet…"; file gone | `4c-check-files.png` |
+| 4d Generate again | Refused, "isn't downloaded yet… Settings → Image Model." | `4d-…png` |
+| 4e Settings | **Download the safety check** (not clicked; the one real download was above) | `4e-…png` |
+| 4f after a restart | Still refused; worker never started | `4f-…png` |
+| 5 output check | From the `image-safety` suite: `case nsfw: exit 0`, `case edge: exit 0` | — |
+| 6 `npm start` gate | 0 image pages; "Sovereign only opens http and https websites." | `6-npm-start-image-unavailable.png` |
+| Privacy | Image-page runs left the receipts unchanged; canary in profile 0 → 0 files and not in app output | — |
+
+**Not DONE, not staged:** waiting for your review and decision.
+
+### 3d decisions (Sandeep, 2026-12-05) and fixes (Claude)
+- **Settings help line matches the button** (`src/settings.html`, `src/settings.js`). The line now has an id, `image-model-download-help`, and its text follows the same state as the Download button:
+  - in the safety-check step (button "Download the safety check"): **"Downloads the safety check (172 MB), which is needed before images can be made, only when you click Download the safety check. Each request is listed in the Privacy Receipt. Not available while Offline."**
+  - otherwise, unchanged: "Downloads only when you click Accept licence and download. Each request is listed in the Privacy Receipt. Not available while Offline."
+  - Test: `tests/electron/image-model-setup.test.js` asserts the usual text on a new profile, the safety-step text in the E10 case, and the usual text again once Ready.
+- **Classifier result released on every path** (`src/image/safety-check.mjs`). `checkImage` now disposes the outputs in a `finally`, so they're released on a pass, a block, a wrong shape or type, a non-finite score or a throw.
+  - Test: `tests/image-safety-check.test.js` checks each output is released exactly once in 6 cases (pass, block, 3 logits, dims `[2, 1]`, `int32`, NaN).
+  - The test failed against the old code ("output released once: {} 1,2,3") and passes with the fix.
+- **Checks** (`~/sov-electron-runs/3d/final/exits.txt`):
+  - `npm run check`: exit 0;
+  - all 33 Electron suites ran: 32 × exit 0;
+  - `media-chat-live`: exit 1, as usual (`ERR_CONNECTION_REFUSED`, no local SearXNG server; not in `check:tests`);
+  - `image-live`: exit 0 as a skip in the sweep (its real runs are recorded above);
+  - `git diff --check`: exit 0; the 8 new files were checked too;
+  - `undefined.in` did not reappear.
+- **Staging list:** unchanged, the same 32 files (the fixes touched files already on it).
+
+### 3d DONE (Sandeep, 2026-12-05)
+- Prompt filter, NSFW output check (fail closed), classifier pinned at `Sandy231/nsfw-image-detection-onnx-fp16` @ `3fe379e0be2800d48a534d459d0963726c449f00`, the real download verified, the manual tests run.
+- The 32 files in "3d staging list" were staged by Claude on Sandeep's instruction. Not committed.
+- **Carried forward:**
+  - generation stays gated until 3e's caption fix (E12);
+  - the "remove before the gate lifts" list now also has the `reportScore` knob and `SOVEREIGN_DEV_SAFETY_MODEL_DIR`;
+  - the crisis texts still need professional review (E7);
+  - `~/sov-plans/3d/convert/tools-venv` can be deleted when you choose.

@@ -31,6 +31,11 @@
           <button class="secondary-action" id="image-check-files" type="button" hidden>Check files</button>
         </div>
         <p class="settings-help" id="image-progress" role="status" aria-live="polite"></p>
+        <p class="settings-help" id="image-block-hint" hidden></p>
+      </section>
+      <section class="image-crisis" id="image-crisis" aria-label="Support" hidden>
+        <p class="image-crisis-text" id="image-crisis-text"></p>
+        <p class="image-crisis-note">No image was made.</p>
       </section>
       <figure class="image-result" id="image-result" hidden>
         <canvas id="image-canvas" width="512" height="512" aria-label="Generated image"></canvas>
@@ -38,6 +43,9 @@
       </figure>
       <footer class="image-footer"><strong>Powered by Stability AI.</strong></footer>
     </main>
+    <script src="./sensitive-guard.js"></script>
+    <script src="./image-safety-names.js"></script>
+    <script src="./image-safety.js"></script>
     <script src="./image.js"></script>
   </body>
 </html>
