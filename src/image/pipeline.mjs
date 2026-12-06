@@ -1,9 +1,13 @@
 // Phase 3c: SD-Turbo pipeline (text encoder -> UNet with Euler steps -> VAE decoder), loaded stage
 // by stage (decision C5): each model is created, run and released before the next is loaded, so
-// only one model's weights are held at a time. No network: `readBytes`/`readText` are given by
-// the caller (the worker reads sovereign://image-model/; Node tests read fixture files).
+// only one model's weights are held at a time. Phase 3d adds a fourth stage, the NSFW check
+// (safety-check.mjs), loaded after the VAE is released: the image is returned only if it passes;
+// on a block or any fault its pixels are zeroed and none are returned (fail closed). No network:
+// `readBytes`/`readText` are given by the caller (the worker reads sovereign://image-model/; Node
+// tests read fixture files).
 import { createTokenizer, CONTEXT_LENGTH } from './clip-tokenizer.mjs';
 import { toExternalData } from './onnx-external.mjs';
+import { checkImage, SafetyCheckError } from './safety-check.mjs';
 import {
   schedule, initialLatent, scaleInput, eulerStep, vaeInput, chwToRgba, halfArray, floatArray, LATENT_SHAPE, IMAGE_SIZE
 } from './scheduler.mjs';
@@ -12,12 +16,14 @@ export const MODEL_FILES = Object.freeze({
   textEncoder: 'text_encoder/model.onnx',
   unet: 'unet/model.onnx',
   vae: 'vae_decoder/model.onnx',
+  // Phase 3d: the safety classifier, from its own pinned repo (served under safety/ by main).
+  safety: 'safety/model.onnx',
   vocab: 'tokenizer/vocab.json',
   merges: 'tokenizer/merges.txt'
 });
 export const MAX_PROMPT_CHARS = 500;
 
-const STAGE_NAMES = { textEncoder: 'text encoder', unet: 'UNet', vae: 'image decoder' };
+const STAGE_NAMES = { textEncoder: 'text encoder', unet: 'UNet', vae: 'image decoder', safety: 'safety check' };
 
 export class StoppedError extends Error {
   constructor() { super('Stopped.'); this.name = 'StoppedError'; }
@@ -26,7 +32,8 @@ export class StoppedError extends Error {
 const OVERRIDES = {
   textEncoder: { batch_size: 1, sequence_length: CONTEXT_LENGTH },
   unet: { batch_size: 1, num_channels: 4, height: 64, width: 64, sequence_length: CONTEXT_LENGTH },
-  vae: { batch_size: 1, num_channels_latent: 4, height_latent: 64, width_latent: 64 }
+  vae: { batch_size: 1, num_channels_latent: 4, height_latent: 64, width_latent: 64 },
+  safety: { batch_size: 1 }
 };
 
 function inputType(session, name) {
@@ -38,6 +45,11 @@ function outputName(session, preferred) {
 }
 function disposeAll(outputs) {
   for (const value of Object.values(outputs || {})) { try { value.dispose?.(); } catch { /* already released */ } }
+}
+// Frees an ArrayBuffer's memory now rather than at the next garbage collection: transfer(0) moves
+// its contents into an empty buffer, detaching it (every view on it then reads as length 0).
+export function freeBuffer(buffer) {
+  try { if (buffer && typeof buffer.transfer === 'function' && !buffer.detached) buffer.transfer(0); } catch { /* best effort */ }
 }
 
 // Weights are loaded as in-memory external data (R2, approved 2026-12-03): onnx-external.mjs points
@@ -59,20 +71,30 @@ export function createPipeline({ ort, readBytes, readText, providers = ['webgpu'
   }
 
   // Creates one session from the file's bytes, runs `fn`, then releases it (frees its GPU memory).
+  // The pipeline owns the bytes `readBytes` returns: once the session exists (ONNX Runtime has
+  // unmounted them by then), their buffer is detached, which frees it at once. Left to the garbage
+  // collector, the 1.7 GB UNet buffer was sometimes still held while the next image's UNet filled
+  // the GPU (3d memory gate: 7.21 GiB once in 100 images).
   async function withSession(stage, file, fn) {
     const started = Date.now();
     let bytes = await readBytes(file);
-    let input = weights === 'embedded' ? { model: bytes } : toExternalData(bytes);
-    bytes = null;
-    const options = sessionOptions(stage);
-    if (input.externalData) options.externalData = input.externalData;
-    let model = input.model;
-    input = null;
-    const session = await ort.InferenceSession.create(model, options).catch(error => {
-      throw new Error(`Could not load the ${STAGE_NAMES[stage]}: ${error?.message || error}`);
-    });
-    model = null;
-    delete options.externalData;
+    const buffer = bytes.buffer;
+    const owned = bytes.byteOffset === 0 && bytes.byteLength === buffer.byteLength;
+    let session;
+    try {
+      let input = weights === 'embedded' ? { model: bytes } : toExternalData(bytes);
+      bytes = null;
+      const options = sessionOptions(stage);
+      if (input.externalData) options.externalData = input.externalData;
+      const model = input.model;
+      input = null;
+      session = await ort.InferenceSession.create(model, options).catch(error => {
+        throw new Error(`Could not load the ${STAGE_NAMES[stage]}: ${error?.message || error}`);
+      });
+    } finally {
+      bytes = null;
+      if (owned) freeBuffer(buffer);
+    }
     const loadMs = Date.now() - started;
     try {
       return await fn(session, loadMs);
@@ -175,6 +197,33 @@ export function createPipeline({ ort, readBytes, readText, providers = ['webgpu'
     });
   }
 
+  // Stage 4 (Phase 3d): the NSFW check. Returns { passed, score }; throws SafetyCheckError on any
+  // fault, or StoppedError.
+  async function classify({ rgba, shouldStop = () => false, timings = { loadMs: {} } }) {
+    const check = () => { if (shouldStop()) throw new StoppedError(); };
+    check();
+    onProgress({ phase: 'safety' });
+    let verdict;
+    try {
+      verdict = await withSession('safety', MODEL_FILES.safety, async (session, loadMs) => {
+        timings.loadMs.safety = loadMs;
+        check();
+        const t0 = Date.now();
+        const result = await checkImage({ ort, session, rgba, width: IMAGE_SIZE, height: IMAGE_SIZE, floatTensor });
+        timings.safetyMs = Date.now() - t0;
+        return result;
+      });
+    } catch (error) {
+      if (error instanceof StoppedError || error instanceof SafetyCheckError) throw error;
+      throw new SafetyCheckError(`The safety check could not run: ${String(error?.message || error).slice(0, 200)}`);
+    }
+    check();
+    return verdict;
+  }
+
+  // Returns { rgba, width, height, timings, score } only if the image passed the safety check;
+  // otherwise { blocked: 'output', timings, score } with no pixels. A fault or Stop after decoding
+  // throws, with the pixels already zeroed.
   async function generate({ prompt, steps = 1, seed = 42, shouldStop = () => false, stepDelayMs = 0 }) {
     checkPrompt(prompt);
     const timings = { loadMs: {}, stepMs: [] };
@@ -182,8 +231,19 @@ export function createPipeline({ ort, readBytes, readText, providers = ['webgpu'
     const hidden = await encode({ prompt, shouldStop, timings });
     const latent = await denoise({ hidden, steps, seed, shouldStop, timings, stepDelayMs });
     const rgba = await decode({ latent, shouldStop, timings });
+    let verdict;
+    try {
+      verdict = await classify({ rgba, shouldStop, timings });
+    } catch (error) {
+      rgba.fill(0);
+      throw error;
+    }
     timings.totalMs = Date.now() - started;
-    return { rgba, width: IMAGE_SIZE, height: IMAGE_SIZE, timings };
+    if (!verdict.passed) {
+      rgba.fill(0);
+      return { blocked: 'output', timings, score: verdict.score };
+    }
+    return { rgba, width: IMAGE_SIZE, height: IMAGE_SIZE, timings, score: verdict.score };
   }
 
   return { generate };

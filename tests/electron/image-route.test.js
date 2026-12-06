@@ -6,6 +6,8 @@
 //   - the route lives only in the image tab's own session: Ask, Settings, a normal web tab and the
 //     main process's default session can't reach it even with a valid token (and the token is
 //     still unused afterwards, so their requests never got to the route).
+//   - Phase 3d: the classifier's file (safety/model.onnx) comes from its own pinned folder, and its
+//     token opens nothing else there (not its licence or SHA256SUMS).
 // Expiry is checked with a fake clock in tests/image-model-token.test.js.
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -28,7 +30,8 @@ const { ENGINE_FILES, TOKEN_PATTERN } = require('../../src/image-model-token');
 const imageModelDownload = require('../../src/image-model-download');
 const REV = '0123456789abcdef0123456789abcdef01234567';
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-const content = Object.fromEntries(ENGINE_FILES.map(file => [file, Buffer.from(`fixture ${file} ${crypto.randomBytes(8).toString('hex')}\n`)]));
+const allFiles = Object.fromEntries(ENGINE_FILES.map(file => [file, Buffer.from(`fixture ${file} ${crypto.randomBytes(8).toString('hex')}\n`)]));
+const content = Object.fromEntries(Object.entries(allFiles).filter(([file]) => !file.startsWith('safety/')));
 content['verified-looking.json'] = Buffer.from('{}\n');
 content.SHA256SUMS = Buffer.from(Object.entries(content).map(([p, b]) => `${sha(b)}  ${p}`).join('\n') + '\n');
 const manifest = {
@@ -45,6 +48,23 @@ for (const [p, b] of Object.entries(content)) {
   const target = path.join(modelDir, ...p.split('/'));
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, b);
+}
+// The safety classifier (Phase 3d): its own pinned manifest and folder.
+const SAFETY_REV = '76543210fedcba9876543210fedcba9876543210';
+const safetyContent = { 'model.onnx': allFiles['safety/model.onnx'], LICENSE: Buffer.from('fixture licence\n') };
+safetyContent.SHA256SUMS = Buffer.from(Object.entries(safetyContent).map(([p, b]) => `${sha(b)}  ${p}`).join('\n') + '\n');
+const safetyManifest = {
+  repo: 'test/image-route-safety', revision: SAFETY_REV, modelId: 'fixture-image-route-safety', name: 'Fixture route safety', engineFile: 'model.onnx',
+  baseUrl: `https://hf.test/test/image-route-safety/resolve/${SAFETY_REV}/`,
+  files: Object.entries(safetyContent).map(([p, b]) => ({ path: p, bytes: b.length, sha256: sha(b) }))
+};
+const safetyManifestFile = path.join(profile, 'fixture-safety-manifest.json');
+fs.writeFileSync(safetyManifestFile, JSON.stringify(safetyManifest));
+process.env.SOVEREIGN_TEST_SAFETY_MANIFEST = safetyManifestFile;
+const safetyDir = imageModelDownload.modelDir(rootDir, safetyManifest);
+for (const [p, b] of Object.entries(safetyContent)) {
+  fs.mkdirSync(safetyDir, { recursive: true });
+  fs.writeFileSync(path.join(safetyDir, p), b);
 }
 
 // Another revision of the same model on disk (e.g. left from an older pin): never served.
@@ -81,6 +101,7 @@ async function main() {
   require('../../src/main');
   const verified = await imageModelDownload.verifyModel({ rootDir, manifest });
   assert.equal(verified.ok, true, JSON.stringify(verified));
+  assert.equal((await imageModelDownload.verifyModel({ rootDir, manifest: safetyManifest })).ok, true);
   await app.whenReady();
   const toolbar = await waitFor(async () => live().find(w => w.getURL().endsWith('/index.html')), 'toolbar');
   await waitFor(() => toolbar.executeJavaScript('Boolean(window.sovereign)'), 'toolbar api');
@@ -153,7 +174,7 @@ async function main() {
   for (const file of ENGINE_FILES.filter(f => f !== vocab)) {
     const first = await status(url(prepared.tokens[file], file));
     assert.equal(first.status, 200, file);
-    assert.deepEqual(first.body, content[file]);
+    assert.deepEqual(first.body, allFiles[file]);
     assert.equal((await status(url(prepared.tokens[file], file))).status, 403, `${file} replay`);
   }
 
@@ -164,6 +185,12 @@ async function main() {
     prepared = await prepare();
     assert.equal((await status(url(prepared.tokens[unet], wrong))).status, 403, wrong);
     assert.equal((await status(url(prepared.tokens[unet], unet))).status, 403, `${wrong}: token burnt`);
+  }
+  // The classifier's token opens only its engine file, never its other pinned files.
+  const safetyFile = 'safety/model.onnx';
+  for (const wrong of ['safety/LICENSE', 'safety/SHA256SUMS', 'safety/verified.json', 'safety/', 'safety/../unet/model.onnx']) {
+    prepared = await prepare();
+    assert.equal((await status(url(prepared.tokens[safetyFile], wrong))).status, 403, wrong);
   }
   // Dot segments are resolved by the URL parser before the route sees them, so traversal can't
   // step outside the token's file either. A fresh token for each, so no refusal is just a burnt token.

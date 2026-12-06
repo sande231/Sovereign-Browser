@@ -47,6 +47,9 @@ async function main() {
   // Phase 3c (C1): the image-generation switches are reported as ignored under npm start.
   await run({ SOVEREIGN_TEST_IMAGE_GENERATION: '1', SOVEREIGN_TEST_IMAGE_IDLE_MS: '1', SOVEREIGN_TEST_AVAILABLE_MEMORY: '1' }, [],
     [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_TEST_IMAGE_GENERATION/, /SOVEREIGN_TEST_IMAGE_IDLE_MS/, /SOVEREIGN_TEST_AVAILABLE_MEMORY/]);
+  // Phase 3d: the safety-classifier switches are reported as ignored under npm start.
+  await run({ SOVEREIGN_TEST_SAFETY_MANIFEST: '/tmp/evil-safety-manifest.json', SOVEREIGN_DEV_SAFETY_MODEL_DIR: '/tmp/x' }, [],
+    [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_TEST_SAFETY_MANIFEST/, /SOVEREIGN_DEV_SAFETY_MODEL_DIR/]);
   await run({}, ['--ignore-certificate-errors'], [/ignore-certificate-errors/], 1);
   await run({}, ['--host-resolver-rules=MAP example.com 127.0.0.1'], [/host-resolver-rules/], 1);
   await run({}, ['--proxy-server=127.0.0.1:9'], [/\[Sovereign\]/, /proxy-server/]);

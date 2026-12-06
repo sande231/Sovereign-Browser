@@ -34,6 +34,34 @@ const IMAGE_MODEL = Object.freeze({
   files: FILES
 });
 
+// Phase 3d (E1, E10): the safety classifier, from its own pinned repo: our fp16 ONNX conversion of
+// Falconsai/nsfw_image_detection @ 96cb0d0342c7afb80cab76ecc58b265fa44da256 (Apache-2.0). Downloaded by
+// the same click as the image model, first (it is small), with the same checks.
+// Pinned to the commit verify-hf.py reported on 2026-12-05 (all 7 files matched the local upload folder).
+const SAFETY_REPO = 'Sandy231/nsfw-image-detection-onnx-fp16';
+const SAFETY_REVISION = '3fe379e0be2800d48a534d459d0963726c449f00';
+const SAFETY_FILES = Object.freeze([
+  { path: 'SHA256SUMS', bytes: 473, sha256: '1624bb6ff9b7ddd534418416b9a2d228b3152d53493690b2b69a0b22942f9bc2' },
+  { path: 'LICENSE', bytes: 11358, sha256: 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30' },
+  { path: 'NOTICE.txt', bytes: 1248, sha256: 'd32f55568143cb39cd86ceeb20596392d20d0a76cf9a6944281f717d064b1bd1' },
+  { path: 'README.md', bytes: 1607, sha256: '6ebdf02abf9f0256449a525391caee1a252721056dba0581b05ac55714c4aded' },
+  { path: 'config.json', bytes: 724, sha256: 'cd8c0a19566f199b5c64da402f1d6a9daf80d094fe6536befb060a2cc59449c2' },
+  { path: 'preprocessor_config.json', bytes: 325, sha256: 'a34861a24e781942424ad790b82bc99348404a2e64ea882de88c40905851698d' },
+  { path: 'model.onnx', bytes: 171838874, sha256: '40f8be238b9d32cd12702d17aae417b5f8f4452dba15c44d6d99ceec3f71f32c' }
+].map(Object.freeze));
+
+const IMAGE_SAFETY_MODEL = Object.freeze({
+  repo: SAFETY_REPO,
+  revision: SAFETY_REVISION,
+  modelId: 'nsfw-image-detection-onnx-fp16',
+  name: 'Falconsai NSFW image detection (ONNX, fp16)',
+  baseUrl: `https://huggingface.co/${SAFETY_REPO}/resolve/${SAFETY_REVISION}/`,
+  // The one file the image engine reads, and the route path it is served under (safety/model.onnx).
+  engineFile: 'model.onnx',
+  files: SAFETY_FILES
+});
+const SAFETY_ROUTE_PREFIX = 'safety/';
+
 // Disk rule (Sandeep, 2026-12-03, B6): bytes still to download + 1.5 GB to start; pause below 1 GB.
 const START_HEADROOM_BYTES = 1.5e9;
 const PAUSE_BELOW_FREE_BYTES = 1e9;
@@ -102,7 +130,7 @@ function sumsMatchManifest(text, manifest) {
 }
 
 module.exports = {
-  IMAGE_MODEL, START_HEADROOM_BYTES, PAUSE_BELOW_FREE_BYTES, SUMS_FILE,
+  IMAGE_MODEL, IMAGE_SAFETY_MODEL, SAFETY_ROUTE_PREFIX, START_HEADROOM_BYTES, PAUSE_BELOW_FREE_BYTES, SUMS_FILE,
   isSafeRelativePath, totalBytes, requiredFreeBytes, fileUrl, validateManifest,
   parseSha256Sums, sumsMatchManifest
 };

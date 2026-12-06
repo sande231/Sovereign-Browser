@@ -1,5 +1,8 @@
 // Phase 3b: image model download from Settings. Click-only, Offline refused, receipted per
 // request, SHA-256 verified, Cancel/Offline keep a partial file that Resume continues, Delete.
+// Phase 3d (E10): one click downloads the safety classifier (its own pinned repo, first) and the
+// image model, under one receipt; Delete removes both; a profile with only the image model gets a
+// "Download the safety check" step that fetches only the classifier.
 process.env.SOVEREIGN_TEST_NETWORK_MODE = 'online';
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -26,6 +29,11 @@ const content = {
 };
 content.SHA256SUMS = Buffer.from(Object.entries(content).map(([p, b]) => `${sha(b)}  ${p}`).join('\n') + '\n');
 const order = ['SHA256SUMS', 'LICENSE.md', 'small.txt', 'big/model.bin'];
+// The safety classifier's fixture repo (Phase 3d).
+const SAFETY_REV = '0123456789abcdef0123456789abcdef01234567';
+const safetyContent = { LICENSE: Buffer.from('Fixture Apache licence\n'), 'model.onnx': crypto.randomBytes(64 * 1024) };
+safetyContent.SHA256SUMS = Buffer.from(Object.entries(safetyContent).map(([p, b]) => `${sha(b)}  ${p}`).join('\n') + '\n');
+const safetyOrder = ['SHA256SUMS', 'LICENSE', 'model.onnx'];
 
 const requests = [];
 const server = { corrupt: false, slow: false, compressed: 0 };
@@ -34,6 +42,13 @@ const httpServer = http.createServer((req, res) => {
   requests.push({ host: req.headers.host, url: req.url, headers: { ...req.headers } });
   const prefix = `/test/model/resolve/${REV}/`;
   let relative = '';
+  const safetyPrefix = `/test/safety/resolve/${SAFETY_REV}/`;
+  if (req.url.startsWith(safetyPrefix)) {
+    const body = safetyContent[decodeURIComponent(req.url.slice(safetyPrefix.length))];
+    if (!body) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': body.length });
+    return res.end(body);
+  }
   if (req.url.startsWith(prefix)) relative = decodeURIComponent(req.url.slice(prefix.length));
   if (relative === 'big/model.bin') { res.writeHead(302, { location: `http://cdn.hf.test:${port}/blob/model.bin?sig=SECRET&xip=hint` }); return res.end(); }
   if (req.url.startsWith('/blob/model.bin')) relative = 'big/model.bin';
@@ -89,6 +104,14 @@ async function main() {
     files: order.map(p => ({ path: p, bytes: content[p].length, sha256: sha(content[p]) }))
   }));
   process.env.SOVEREIGN_TEST_IMAGE_MANIFEST = manifestFile;
+  const safetyManifestFile = path.join(profile, 'fixture-safety-manifest.json');
+  fs.writeFileSync(safetyManifestFile, JSON.stringify({
+    repo: 'test/safety', revision: SAFETY_REV, modelId: 'fixture-safety-model', name: 'Fixture safety model', engineFile: 'model.onnx',
+    baseUrl: `http://hf.test:${port}/test/safety/resolve/${SAFETY_REV}/`,
+    files: safetyOrder.map(p => ({ path: p, bytes: safetyContent[p].length, sha256: sha(safetyContent[p]) }))
+  }));
+  process.env.SOVEREIGN_TEST_SAFETY_MANIFEST = safetyManifestFile;
+  const safetyDir = path.join(profile, 'image-models', 'fixture-safety-model', SAFETY_REV);
   process.env.SOVEREIGN_TEST_FREE_BYTES = String(100e9);
   const modelDir = path.join(profile, 'image-models', 'fixture-image-model', REV);
 
@@ -106,7 +129,8 @@ async function main() {
   const card = () => st(`({ text: document.querySelector('#image-model-section').innerText, status: document.querySelector('#image-model-status').textContent,
     download: document.querySelector('#image-model-download').hidden ? '' : document.querySelector('#image-model-download').textContent,
     cancel: !document.querySelector('#image-model-cancel').hidden, del: !document.querySelector('#image-model-delete').hidden,
-    links: document.querySelectorAll('#image-model-section a').length, aup: document.querySelector('#image-model-aup').value })`);
+    links: document.querySelectorAll('#image-model-section a').length, aup: document.querySelector('#image-model-aup').value,
+    help: document.querySelector('#image-model-download-help').textContent })`);
   const imageReceipts = async () => (await ui('window.sovereign.privacy.getReceipts()')).filter(r => r.type === 'image-model-setup');
   const setMode = mode => ui(`window.sovereign.network.setMode('${mode}', { confirmed: true })`);
   // Requests the state in a tight loop (4 at a time) while a stop happens. Every snapshot that is no
@@ -134,7 +158,9 @@ async function main() {
   let view = await card();
   assert.match(view.text, /Powered by Stability AI\./);
   assert.match(view.text, /Used under the Stability AI Community License for research and non-commercial purposes\./);
+  assert.match(view.text, /Safety check: Falconsai NSFW image detection, Apache-2\.0, 172 MB\./);
   assert.equal(view.download, 'Accept licence and download');
+  assert.equal(view.help, 'Downloads only when you click Accept licence and download. Each request is listed in the Privacy Receipt. Not available while Offline.');
   assert.equal(view.links, 0, 'no clickable links on the card');
   assert.equal(view.aup, 'https://stability.ai/use-policy');
   assert.equal((await state()).status, 'absent');
@@ -197,8 +223,9 @@ async function main() {
   assert(resumed && /^bytes=\d+-$/.test(resumed.headers.range || ''), 'resume uses a Range request');
   assert(Number(/bytes=(\d+)-/.exec(resumed.headers.range)[1]) >= partSize);
   for (const [relative, bytes] of Object.entries(content)) assert.deepEqual(fs.readFileSync(path.join(modelDir, ...relative.split('/'))), bytes, relative);
+  for (const [relative, bytes] of Object.entries(safetyContent)) assert.deepEqual(fs.readFileSync(path.join(safetyDir, relative)), bytes, `safety ${relative}`);
   view = await card();
-  assert.match(view.status, /Ready: 4 files verified \(SHA-256\)\./);
+  assert.match(view.status, /Ready: 7 files verified \(SHA-256\)\./);
   assert.equal(view.download, '');
   assert.equal(view.del, true);
 
@@ -216,7 +243,7 @@ async function main() {
   // (c) Receipt rows: one per request, the redirect hop without its query, resume note, local checks.
   const receiptsNow = await imageReceipts();
   const entries = receiptsNow.flatMap(r => r.entries);
-  assert(receiptsNow.every(r => r.label === 'Image model download' && r.query === ''));
+  assert(receiptsNow.every(r => r.label === 'Image model and safety check download' && r.query === ''));
   assert(entries.some(e => e.category === 'model-download' && e.host === `hf.test:${port}` && e.whatWasSent === 'model file request – no prompt, image or page content sent'));
   assert(entries.some(e => e.category === 'model-download' && e.host === `cdn.hf.test:${port}` && e.url === `http://cdn.hf.test:${port}/blob/model.bin` && / \(redirect from hf\.test:\d+\)/.test(e.whatWasSent)));
   assert(entries.some(e => / \(resume from byte \d+\)/.test(e.whatWasSent)));
@@ -227,13 +254,19 @@ async function main() {
   for (const request of requests) assert.equal(Object.keys(request.headers).some(h => /^(cookie|authorization)$/i.test(h)), false);
   for (const request of requests) assert.equal(request.headers['accept-encoding'], 'identity', `uncompressed request: ${request.url}`);
   assert.equal(server.compressed, 0, 'no compressed reply was needed');
-  // Every request was a model file at the pinned revision or its redirect target.
-  for (const request of requests) assert(request.url.startsWith(`/test/model/resolve/${REV}/`) || request.url.startsWith('/blob/model.bin'), request.url);
+  // Every request was a model file at a pinned revision or its redirect target; the classifier
+  // came first, once.
+  for (const request of requests) {
+    assert(request.url.startsWith(`/test/model/resolve/${REV}/`) || request.url.startsWith(`/test/safety/resolve/${SAFETY_REV}/`) || request.url.startsWith('/blob/model.bin'), request.url);
+  }
+  assert.equal(requests[0].url, `/test/safety/resolve/${SAFETY_REV}/SHA256SUMS`, 'the classifier is downloaded first');
+  assert.equal(requests.filter(r => r.url.startsWith('/test/safety/')).length, safetyOrder.length, 'each classifier file requested once');
 
   // (h) Delete removes everything.
   await click('#image-model-delete');
   await waitFor(async () => (await state()).status === 'absent', 'deleted');
   assert.equal(fs.existsSync(path.join(profile, 'image-models', 'fixture-image-model')), false);
+  assert.equal(fs.existsSync(path.join(profile, 'image-models', 'fixture-safety-model')), false, 'classifier deleted too');
 
   // (f) Switching Offline mid-download stops it and keeps the partial file; nothing more is sent.
   server.slow = true;
@@ -250,6 +283,26 @@ async function main() {
   await setMode('online');
   await click('#image-model-download');
   await waitFor(async () => (await state()).status === 'ready', 'ready after Offline resume');
+
+  // (i) E10: a profile from before 3d (image model only). Images refuse (image-safety.test.js);
+  // Settings shows a separate step that downloads only the classifier.
+  fs.rmSync(path.join(profile, 'image-models', 'fixture-safety-model'), { recursive: true, force: true });
+  assert.equal((await state()).status, 'safety-missing');
+  view = await card();
+  assert.equal(view.status, "The image safety check isn't downloaded yet, so images can't be made.");
+  assert.equal(view.download, 'Download the safety check');
+  // The help line names the same button (Sandeep, 2026-12-05).
+  assert.equal(view.help, 'Downloads the safety check (172 MB), which is needed before images can be made, only when you click Download the safety check. Each request is listed in the Privacy Receipt. Not available while Offline.');
+  const beforeSafety = requests.length;
+  const receiptsBeforeSafety = (await imageReceipts()).length;
+  await click('#image-model-download');
+  await waitFor(async () => (await state()).status === 'ready', 'ready after the safety step');
+  const safetyRequests = requests.slice(beforeSafety).map(r => r.url);
+  assert.deepEqual(safetyRequests, safetyOrder.map(p => `/test/safety/resolve/${SAFETY_REV}/${p}`), 'only the classifier files were requested');
+  assert.equal((await imageReceipts()).length, receiptsBeforeSafety + 1);
+  assert.equal((await imageReceipts()).at(-1).label, 'Image model and safety check download');
+  assert.match((await card()).status, /Ready: 7 files verified \(SHA-256\)\./);
+  assert.match((await card()).help, /^Downloads only when you click Accept licence and download\./, 'help line back to the usual text');
 
   console.log(JSON.stringify({ ok: true, requests: requests.length, receipts: (await imageReceipts()).length }));
   httpServer.close();

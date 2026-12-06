@@ -429,20 +429,31 @@ const imageModelStatus = document.querySelector('#image-model-status');
 const imageModelDownload = document.querySelector('#image-model-download');
 const imageModelCancel = document.querySelector('#image-model-cancel');
 const imageModelDelete = document.querySelector('#image-model-delete');
+const imageModelDownloadHelp = document.querySelector('#image-model-download-help');
+const IMAGE_MODEL_HELP = 'Downloads only when you click Accept licence and download. Each request is listed in the Privacy Receipt. Not available while Offline.';
+const IMAGE_MODEL_HELP_SAFETY = 'Downloads the safety check (172 MB), which is needed before images can be made, only when you click Download the safety check. Each request is listed in the Privacy Receipt. Not available while Offline.';
 const gb = bytes => `${(Number(bytes) / 1e9).toFixed(bytes >= 10e9 ? 0 : bytes >= 1e9 ? 1 : 2)} GB`;
 
 function renderImageModel(state = {}) {
-  const parts = [`Image model: ${state.name || 'SD-Turbo (ONNX, fp16)'}, ${(Number(state.totalBytes || 0) / 1e9).toFixed(2)} GB.`];
+  const imageBytes = Number(state.imageBytes ?? state.totalBytes ?? 0);
+  const parts = [`Image model: ${state.name || 'SD-Turbo (ONNX, fp16)'}, ${(imageBytes / 1e9).toFixed(2)} GB.`];
   if (Number.isFinite(state.freeBytes)) parts.push(`Free on this Mac: ${gb(state.freeBytes)}.`);
   if (state.status !== 'ready' && Number.isFinite(state.requiredBytes)) parts.push(`Needs: ${gb(state.requiredBytes)}.`);
   imageModelSummary.textContent = parts.join(' ');
+  // Phase 3d (E10): installs that already have the image model get a separate safety-check step;
+  // images can't be made until it is downloaded and verified.
+  const safetyMissing = state.status === 'safety-missing';
   const fallback = state.status === 'ready' ? `Ready: ${state.fileCount} files verified (SHA-256).`
+    : safetyMissing ? "The image safety check isn't downloaded yet, so images can't be made."
     : state.status === 'partial' ? `Paused: ${gb(state.downloadedBytes)} of ${gb(state.totalBytes)} downloaded.` : '';
   imageModelStatus.textContent = state.message || fallback;
   imageModelStatus.classList.toggle('error', Boolean(state.error));
   const running = state.status === 'downloading';
   imageModelDownload.hidden = running || state.status === 'ready';
-  imageModelDownload.textContent = state.status === 'partial' ? 'Resume download' : 'Accept licence and download';
+  imageModelDownload.textContent = safetyMissing ? 'Download the safety check'
+    : state.status === 'partial' ? 'Resume download' : 'Accept licence and download';
+  // The help line names the same button (Sandeep, 2026-12-05).
+  imageModelDownloadHelp.textContent = safetyMissing ? IMAGE_MODEL_HELP_SAFETY : IMAGE_MODEL_HELP;
   imageModelCancel.hidden = !running;
   imageModelDelete.hidden = running || !state.onDisk;
 }

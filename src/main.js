@@ -67,7 +67,7 @@ const dns = require('node:dns').promises;
 const { isIP } = require('node:net');
 const { safeFetch, checkHopUrl, resolvePublicAddresses } = require('./safe-fetch');
 const imageModelDownload = require('./image-model-download');
-const { IMAGE_MODEL, validateManifest: validateImageModelManifest, requiredFreeBytes: imageModelRequiredFreeBytes } = require('./image-model-manifest');
+const { IMAGE_MODEL, IMAGE_SAFETY_MODEL, SAFETY_ROUTE_PREFIX, validateManifest: validateImageModelManifest, requiredFreeBytes: imageModelRequiredFreeBytes } = require('./image-model-manifest');
 const { createImageModelTokens } = require('./image-model-token');
 // Phase 3c (decision C1): image generation is off unless the test-switch gate is open (unpackaged,
 // started from tests/electron/), the switch is set explicitly, AND the profile is a throwaway folder
@@ -605,8 +605,12 @@ async function serveImageModelFile(request, parsed) {
   const tokenOk = imageModelTokens.redeem(token, relative);
   if (!tokenOk || !imageTabOpen() || parsed.search || request.method !== 'GET') return new Response('Not allowed', { status: 403 });
   if (!imageEngineFilesChecked) return new Response('Model files not checked', { status: 403 });
-  const manifest = activeImageModelManifest();
-  const file = manifest.files.find(item => item.path === relative);
+  // Phase 3d: safety/<file> is the safety classifier's own pinned folder; only its engine file.
+  const safety = relative.startsWith(SAFETY_ROUTE_PREFIX);
+  const manifest = safety ? activeSafetyModelManifest() : activeImageModelManifest();
+  const wanted = safety ? relative.slice(SAFETY_ROUTE_PREFIX.length) : relative;
+  if (safety && wanted !== manifest.engineFile) return new Response('Not found', { status: 404 });
+  const file = manifest.files.find(item => item.path === wanted);
   if (!file) return new Response('Not found', { status: 404 });
   const target = imageModelDownload.filePathFor(imageModelDownload.modelDir(imageModelRootDir(), manifest), file.path);
   const stat = await fs.promises.stat(target).catch(() => null);
@@ -1166,6 +1170,23 @@ function activeImageModelManifest() {
   return imageModelManifestCache;
 }
 
+// Phase 3d (E10): the safety classifier's pinned manifest (a gated test may give a fixture one).
+let safetyModelManifestCache = null;
+function activeSafetyModelManifest() {
+  if (safetyModelManifestCache) return safetyModelManifestCache;
+  const fixture = hook('SOVEREIGN_TEST_SAFETY_MANIFEST');
+  const manifest = fixture
+    ? validateImageModelManifest(JSON.parse(fs.readFileSync(fixture, 'utf8')), { allowTestHost: true })
+    : IMAGE_SAFETY_MODEL;
+  safetyModelManifestCache = manifest.engineFile ? manifest : { ...manifest, engineFile: IMAGE_SAFETY_MODEL.engineFile };
+  return safetyModelManifestCache;
+}
+// One click downloads both, the safety model first (it is small).
+function imageModelManifests() {
+  return [activeSafetyModelManifest(), activeImageModelManifest()];
+}
+const manifestBytes = manifest => manifest.files.reduce((sum, file) => sum + file.bytes, 0);
+
 function imageModelRootDir() {
   return path.join(app.getPath('userData'), 'image-models');
 }
@@ -1179,13 +1200,19 @@ async function imageModelFreeBytes() {
 
 function imageModelSnapshot() {
   const manifest = activeImageModelManifest();
+  const safety = activeSafetyModelManifest();
   return {
     ...imageModelState,
     name: manifest.name || 'SD-Turbo (ONNX, fp16)',
     repo: manifest.repo,
     revision: manifest.revision,
-    fileCount: manifest.files.length,
-    totalBytes: manifest.files.reduce((sum, file) => sum + file.bytes, 0),
+    imageBytes: manifestBytes(manifest),
+    safetyName: safety.name || 'Falconsai NSFW image detection',
+    safetyRepo: safety.repo,
+    safetyRevision: safety.revision,
+    safetyBytes: manifestBytes(safety),
+    fileCount: manifest.files.length + safety.files.length,
+    totalBytes: manifestBytes(manifest) + manifestBytes(safety),
     offline: networkMode.isOffline(),
     running: Boolean(imageModelJob)
   };
@@ -1204,17 +1231,28 @@ function broadcastImageModelState() {
 
 // Reads local files only. `patch` sets the message shown on the card.
 async function refreshImageModelState(patch = {}) {
-  const manifest = activeImageModelManifest();
-  const info = await imageModelDownload.inspect({ rootDir: imageModelRootDir(), manifest });
+  const rootDir = imageModelRootDir();
+  const [safety, info] = await Promise.all(imageModelManifests().map(manifest => imageModelDownload.inspect({ rootDir, manifest })));
   const freeBytes = await imageModelFreeBytes().catch(() => null);
-  const onDiskBytes = info.doneBytes + info.partBytes;
+  const onDiskBytes = info.doneBytes + info.partBytes + safety.doneBytes + safety.partBytes;
+  // 'safety-missing': the image model is ready but the safety check isn't (installs from before 3d).
+  const status = imageModelJob ? 'downloading'
+    : info.complete && safety.complete ? 'ready'
+    : info.complete ? 'safety-missing'
+    : onDiskBytes > 0 ? 'partial' : 'absent';
+  // A status change seen on disk (say, the safety check's files removed) drops the old message, so
+  // the card never shows "Ready" for a model that no longer is. The end of a download sets its own
+  // message, so a change from 'downloading' keeps it.
+  const stale = status !== imageModelState.status && imageModelState.status !== 'downloading' && !Object.prototype.hasOwnProperty.call(patch, 'message')
+    ? { message: '', error: false } : {};
   imageModelState = {
     ...imageModelState,
-    status: imageModelJob ? 'downloading' : info.complete ? 'ready' : onDiskBytes > 0 ? 'partial' : 'absent',
+    ...stale,
+    status,
     downloadedBytes: onDiskBytes,
-    onDisk: info.anyOnDisk,
+    onDisk: info.anyOnDisk || safety.anyOnDisk,
     freeBytes,
-    requiredBytes: imageModelRequiredFreeBytes(info.remainingBytes),
+    requiredBytes: imageModelRequiredFreeBytes(info.remainingBytes + safety.remainingBytes),
     ...patch
   };
   if (!imageModelJob) imageModelState.currentFile = '';
@@ -1241,25 +1279,30 @@ async function startImageModelDownload() {
 }
 
 async function startImageModelDownloadChecked() {
-  const manifest = activeImageModelManifest();
+  const manifests = imageModelManifests();
   const rootDir = imageModelRootDir();
+  const fileCount = manifests.reduce((sum, manifest) => sum + manifest.files.length, 0);
   // Refusals happen before any request, so they create no receipt.
   if (networkMode.isOffline()) return refreshImageModelState({ message: IMAGE_MODEL_OFFLINE_MESSAGE, error: true });
-  const info = await imageModelDownload.inspect({ rootDir, manifest });
-  if (info.complete) return refreshImageModelState({ message: `Ready: ${manifest.files.length} files verified (SHA-256).`, error: false });
-  const need = imageModelRequiredFreeBytes(info.remainingBytes);
+  const infos = await Promise.all(manifests.map(manifest => imageModelDownload.inspect({ rootDir, manifest })));
+  if (infos.every(info => info.complete)) return refreshImageModelState({ message: `Ready: ${fileCount} files verified (SHA-256).`, error: false });
+  const need = imageModelRequiredFreeBytes(infos.reduce((sum, info) => sum + info.remainingBytes, 0));
   const free = Number(await imageModelFreeBytes());
   if (!(free >= need)) {
     return refreshImageModelState({ message: `Not enough disk space: needs ${(need / 1e9).toFixed(1)} GB free, ${(free / 1e9).toFixed(1)} GB free.`, error: true });
   }
+  // Only the parts not yet complete (installs from before 3d fetch only the safety check).
+  const pending = manifests.filter((_, i) => !infos[i].complete);
+  const pendingTotal = pending.reduce((sum, manifest) => sum + manifestBytes(manifest), 0);
 
-  const receipt = privacyReceipts.createReceipt({ type: 'image-model-setup', label: 'Image model download', query: '' });
+  const receipt = privacyReceipts.createReceipt({ type: 'image-model-setup', label: 'Image model and safety check download', query: '' });
   const controller = new AbortController();
   const job = { controller, receiptId: receipt.id, promise: null };
   imageModelJob = job;
   imageModelState = { ...imageModelState, status: 'downloading', message: 'Starting download…', error: false };
   broadcastImageModelState();
-  job.promise = imageModelDownload.downloadModel({
+  let offset = 0;
+  const downloadOne = manifest => imageModelDownload.downloadModel({
     rootDir, manifest,
     fetchFile: (url, options) => gatedSafeFetch(url, options).then(result => result.response),
     freeBytes: imageModelFreeBytes,
@@ -1267,8 +1310,8 @@ async function startImageModelDownloadChecked() {
     signal: controller.signal,
     onRow: row => privacyReceipts.addEntry(receipt.id, row),
     onProgress: progress => {
-      const total = progress.totalBytes;
-      const done = progress.phase === 'verified' ? progress.doneBytes : progress.doneBytes + (progress.fileBytes || 0);
+      const total = pendingTotal;
+      const done = offset + (progress.phase === 'verified' ? progress.doneBytes : progress.doneBytes + (progress.fileBytes || 0));
       imageModelState = {
         ...imageModelState,
         downloadedBytes: done,
@@ -1280,8 +1323,14 @@ async function startImageModelDownloadChecked() {
       };
       if (Date.now() - imageModelLastBroadcast > 250 || progress.phase !== 'downloading') broadcastImageModelState();
     }
-  }).then(
-    () => ({ message: `Ready: ${manifest.files.length} files verified (SHA-256).`, error: false }),
+  });
+  job.promise = (async () => {
+    for (const manifest of pending) {
+      await downloadOne(manifest);
+      offset += manifestBytes(manifest);
+    }
+  })().then(
+    () => ({ message: `Ready: ${fileCount} files verified (SHA-256).`, error: false }),
     error => ({ message: imageModelErrorMessage(error), error: error?.code !== 'canceled' })
   ).then(async patch => {
     // Clear the job and set the stop message in one step, so a state request in between never
@@ -1303,7 +1352,7 @@ function cancelImageModelDownload(reason = new imageModelDownload.ImageModelErro
 async function deleteImageModel() {
   const job = imageModelJob;
   if (job) { job.controller.abort(new imageModelDownload.ImageModelError('canceled', 'Image model deleted.')); await job.promise; }
-  await imageModelDownload.deleteModel({ rootDir: imageModelRootDir(), manifest: activeImageModelManifest() });
+  for (const manifest of imageModelManifests()) await imageModelDownload.deleteModel({ rootDir: imageModelRootDir(), manifest });
   return refreshImageModelState({ message: 'Image model deleted.', error: false });
 }
 
@@ -1344,8 +1393,7 @@ function imageTabOpen() {
   return false;
 }
 
-async function imageModelFilesState() {
-  const manifest = activeImageModelManifest();
+async function manifestFilesState(manifest) {
   const info = await imageModelDownload.inspect({ rootDir: imageModelRootDir(), manifest });
   if (info.complete) return 'ready';
   if (!info.anyOnDisk) return 'absent';
@@ -1356,11 +1404,23 @@ async function imageModelFilesState() {
   return 'partial';
 }
 
+// Phase 3d (E10): generation refuses until the safety classifier is present and verified too.
+async function imageModelFilesState() {
+  const image = await manifestFilesState(activeImageModelManifest());
+  if (image !== 'ready') return image;
+  const safety = await manifestFilesState(activeSafetyModelManifest());
+  if (safety === 'ready') return 'ready';
+  return safety === 'changed' ? 'safety-changed' : 'safety-absent';
+}
+
 function imageEngineMessage(status) {
   if (status === 'absent') return `The image model isn't downloaded. ${IMAGE_MODEL_SETTINGS_TEXT}`;
   if (status === 'partial') return `The image model isn't fully downloaded. ${IMAGE_MODEL_SETTINGS_TEXT}`;
   if (status === 'changed') return 'The image model files changed since they were checked.';
   if (status === 'chat-busy') return 'A chat answer is still being written. Try again when it has finished.';
+  // Approved block texts (Sandeep, 2026-12-04, E6).
+  if (status === 'safety-absent') return "The image safety check isn't downloaded yet, so images can't be made. Download it in Settings → Image Model.";
+  if (status === 'safety-changed') return "The safety check couldn't run, so no image is shown.";
   return '';
 }
 
@@ -1416,14 +1476,19 @@ async function prepareImageEngine(sender, { modelLoaded = false } = {}) {
 async function checkImageModelFiles() {
   if (imageEngineCheckJob) return imageEngineCheckJob;
   imageEngineCheckJob = (async () => {
-    const manifest = activeImageModelManifest();
     if (imageModelJob) return { status: 'partial', message: imageEngineMessage('partial') };
-    const result = await imageModelDownload.verifyModel({ rootDir: imageModelRootDir(), manifest });
+    // Both pinned folders: the image model and the safety classifier (Phase 3d).
+    const results = [];
+    for (const manifest of [activeImageModelManifest(), activeSafetyModelManifest()]) {
+      results.push(await imageModelDownload.verifyModel({ rootDir: imageModelRootDir(), manifest }));
+    }
     await refreshImageModelState().catch(() => {});
-    if (result.ok) return { status: 'checked', message: 'All model files passed the check.' };
+    if (results.every(result => result.ok)) return { status: 'checked', message: 'All model files passed the check.' };
     imageEngineFilesChecked = false;
-    const failed = result.failed.length ? `${result.failed.length} file${result.failed.length === 1 ? '' : 's'} failed the check and ${result.failed.length === 1 ? 'was' : 'were'} deleted. ` : '';
-    return { status: 'partial', message: `${failed}${imageEngineMessage('partial')}` };
+    const failedCount = results.reduce((sum, result) => sum + result.failed.length, 0);
+    const failed = failedCount ? `${failedCount} file${failedCount === 1 ? '' : 's'} failed the check and ${failedCount === 1 ? 'was' : 'were'} deleted. ` : '';
+    const status = results[0].ok ? 'safety-absent' : 'partial';
+    return { status: 'partial', message: `${failed}${imageEngineMessage(status)}` };
   })().finally(() => { imageEngineCheckJob = null; });
   return imageEngineCheckJob;
 }

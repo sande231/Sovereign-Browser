@@ -22,7 +22,9 @@ const TEST_SWITCHES = [
   // fake amount of available memory for the pre-load check.
   'SOVEREIGN_TEST_IMAGE_GENERATION', 'SOVEREIGN_TEST_IMAGE_IDLE_MS', 'SOVEREIGN_TEST_AVAILABLE_MEMORY',
   // Phase 3c dev launcher (tests/electron/dev-image.js): local model files to clone in.
-  'SOVEREIGN_DEV_IMAGE_MODEL_DIR'
+  'SOVEREIGN_DEV_IMAGE_MODEL_DIR',
+  // Phase 3d: fixture safety-classifier manifest, and the dev launcher's local classifier files.
+  'SOVEREIGN_TEST_SAFETY_MANIFEST', 'SOVEREIGN_DEV_SAFETY_MODEL_DIR'
 ];
 
 function testHook(name, { isPackaged, entry, appPath, appRoot, env = process.env } = {}) {

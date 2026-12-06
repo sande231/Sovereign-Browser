@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createImageModelTokens, ENGINE_FILES, TOKEN_PATTERN, TTL_MS } = require('../src/image-model-token');
-const { IMAGE_MODEL } = require('../src/image-model-manifest');
+const { IMAGE_MODEL, IMAGE_SAFETY_MODEL, SAFETY_ROUTE_PREFIX } = require('../src/image-model-manifest');
 
 let clock = 1_000_000;
 const now = () => clock;
@@ -15,7 +15,9 @@ const UNET = 'unet/model.onnx';
 (async () => {
   // Short-lived by default (one minute), and only for the files the engine reads.
   assert.equal(TTL_MS, 60 * 1000);
-  const manifestPaths = new Set(IMAGE_MODEL.files.map(file => file.path));
+  // Phase 3d: the classifier's engine file is served under safety/ from its own pinned manifest.
+  const manifestPaths = new Set([...IMAGE_MODEL.files.map(file => file.path), `${SAFETY_ROUTE_PREFIX}${IMAGE_SAFETY_MODEL.engineFile}`]);
+  assert(IMAGE_SAFETY_MODEL.files.some(file => file.path === IMAGE_SAFETY_MODEL.engineFile));
   for (const file of ENGINE_FILES) assert(manifestPaths.has(file), `${file} is a pinned manifest file`);
   const { MODEL_FILES } = await import(pathToFileURL(path.join(__dirname, '../src/image/pipeline.mjs')).href);
   assert.deepEqual([...ENGINE_FILES].sort(), Object.values(MODEL_FILES).sort(), 'tokens cover exactly the files the pipeline reads');

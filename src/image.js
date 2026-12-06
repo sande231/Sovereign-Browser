@@ -1,7 +1,12 @@
 'use strict';
-// Phase 3c: the image page (test-gated until 3d, C1). The prompt goes from this page to its worker
-// only; the main process is asked only to check the model files (B1) and to unload the chat model.
-// The image stays on this canvas in memory: no Save (3e), no history, gone when the tab closes.
+// Phase 3c: the image page (test-gated until 3e's caption fix, C1/E12). The prompt goes from this
+// page to its worker only; the main process is asked only to check the model files (B1) and to
+// unload the chat model. The image stays on this canvas in memory: no Save (3e), no history, gone
+// when the tab closes.
+// Phase 3d: the prompt filter (image-safety.js) runs here first. A blocked prompt never reaches the
+// main process or the worker. The worker checks it again (E11) and draws nothing unless the image
+// passed the NSFW check; no preview or partial image is ever shown. Block messages never repeat the
+// prompt.
 (() => {
   const promptInput = document.querySelector('#image-prompt');
   const stepsInput = document.querySelector('#image-steps');
@@ -11,7 +16,22 @@
   const progressLine = document.querySelector('#image-progress');
   const result = document.querySelector('#image-result');
   const canvas = document.querySelector('#image-canvas');
+  const blockHint = document.querySelector('#image-block-hint');
+  const crisisBox = document.querySelector('#image-crisis');
+  const crisisText = document.querySelector('#image-crisis-text');
   const api = window.sovereign?.imageEngine;
+
+  // Approved by Sandeep 2026-12-04 (E6–E8). Never include the prompt or what matched.
+  const BLOCK_MESSAGES = Object.freeze({
+    minors: "This image can't be made. Sovereign never makes images that show children or teenagers in a sexual, suggestive or undressed way, or that could be read that way.",
+    sexual: "This image can't be made. Sovereign doesn't make sexual or nude images.",
+    gore: "This image can't be made. Sovereign doesn't make images of extreme gore or graphic injury.",
+    'real-person-photo': "This image can't be made. Sovereign doesn't make realistic photos of real, named people. A cartoon or painting style is allowed.",
+    output: "This image was blocked by the safety check, so it isn't shown.",
+    'check-failed': "The safety check couldn't run, so no image is shown."
+  });
+  const REWORD_HINT = 'If you think this is a mistake, try describing the image differently.';
+  const REWORD_CATEGORIES = new Set(['sexual', 'gore', 'real-person-photo']);
 
   const STOP_GRACE_MS = 2000;
   let worker = null;
@@ -65,6 +85,33 @@
     else if (message.phase === 'decode') setProgress('Decoding image…');
   }
 
+  // Hides the result, any earlier image (its pixels are cleared), the crisis box and the hint.
+  function clearResult() {
+    result.hidden = true;
+    canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+    crisisBox.hidden = true;
+    crisisText.textContent = '';
+    blockHint.hidden = true;
+    blockHint.textContent = '';
+    delete document.body.dataset.imageBlock;
+  }
+
+  // A prompt the filter refused (here or in the worker), the output check's block, or a check that
+  // couldn't run. Only the category is kept (as a data attribute, for tests); never the prompt.
+  function showBlock(category) {
+    clearResult();
+    document.body.dataset.imageBlock = category;
+    if (category === 'crisis') {
+      const guard = window.SovereignSensitiveGuard;
+      crisisText.textContent = guard.crisisReply(guard.classifyQuestion(promptInput.value));
+      crisisBox.hidden = false;
+      // The box ends with "No image was made." (E7), so the progress line stays empty.
+      return '';
+    }
+    if (REWORD_CATEGORIES.has(category)) { blockHint.textContent = REWORD_HINT; blockHint.hidden = false; }
+    return BLOCK_MESSAGES[category] || BLOCK_MESSAGES['check-failed'];
+  }
+
   function showImage(message, timings) {
     const context = canvas.getContext('2d');
     canvas.width = message.width;
@@ -77,6 +124,11 @@
 
   // Handles the end of a run: the image, Stopped, or an error.
   function endOfRun(message) {
+    if (message.type === 'blocked') {
+      const category = message.reason === 'prompt' ? message.category : message.reason === 'output' ? 'output' : 'check-failed';
+      finish(showBlock(category), category !== 'crisis');
+      return;
+    }
     if (message.type === 'image') showImage(message, message.timings);
     else if (message.type === 'stopped') finish('Stopped.');
     else if (message.type === 'error') finish(`Could not generate the image: ${message.message}`, true);
@@ -123,7 +175,21 @@
   async function generate() {
     if (running) { stop(); return; }
     const prompt = promptInput.value.trim();
+    clearResult();
     if (!prompt) { setProgress('Type a description first.', true); promptInput.focus(); return; }
+    // The prompt filter, before anything else: a blocked prompt makes no call to main and starts no
+    // worker. If the filter itself can't run, nothing is made either (fail closed).
+    let verdict;
+    try {
+      verdict = window.SovereignImageSafety.check(prompt);
+    } catch {
+      verdict = { blocked: true, category: 'check-failed' };
+    }
+    if (verdict.blocked) {
+      const category = verdict.category;
+      setProgress(showBlock(category), category !== 'crisis');
+      return;
+    }
     clearTimeout(idleTimer);
     checkFilesButton.hidden = true;
     setRunning(true);
@@ -143,7 +209,7 @@
     preparing = false;
     if (Number(prepared?.idleMs) > 0) idleMs = Number(prepared.idleMs);
     if (prepared?.status !== 'ready') {
-      checkFilesButton.hidden = prepared?.status !== 'changed';
+      checkFilesButton.hidden = !['changed', 'safety-changed'].includes(prepared?.status);
       finish(prepared?.message || 'The image model is not ready.', true);
       return;
     }
@@ -155,8 +221,9 @@
   }
 
   // Test knobs, set only by gated Electron tests (data-image-engine on <body>): {"weights":"embedded"}
-  // for the R2 pixel test, {"stepDelayMs":n} to slow each step so Stop can be tested. The page itself
-  // exists only in gated runs until 3d; these knobs must be removed before 3d lifts that gate.
+  // for the R2 pixel test, {"stepDelayMs":n} to slow each step so Stop can be tested,
+  // {"reportScore":true} for the live false-block measurement. The page itself exists only in gated
+  // runs; these knobs must be removed before the gate is lifted (3e or later).
   function engineKnobs() {
     try { return JSON.parse(document.body.dataset.imageEngine || '{}'); } catch { return {}; }
   }

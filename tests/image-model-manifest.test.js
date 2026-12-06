@@ -13,6 +13,17 @@ assert.equal(IMAGE_MODEL.revision, 'fdf2b8faed5ac1e1ca80ea08309c11427cd645ca');
 assert.equal(IMAGE_MODEL.baseUrl, 'https://huggingface.co/Sandy231/sd-turbo-onnx-webgpu-fp16/resolve/fdf2b8faed5ac1e1ca80ea08309c11427cd645ca/');
 assert.doesNotThrow(() => m.validateManifest(IMAGE_MODEL));
 
+// Phase 3d (E1): the safety classifier pin (verify-hf.py, 2026-12-05). Never the old all-zero placeholder.
+const { IMAGE_SAFETY_MODEL } = m;
+assert.equal(IMAGE_SAFETY_MODEL.repo, 'Sandy231/nsfw-image-detection-onnx-fp16');
+assert.equal(IMAGE_SAFETY_MODEL.revision, '3fe379e0be2800d48a534d459d0963726c449f00');
+assert.equal(IMAGE_SAFETY_MODEL.baseUrl, 'https://huggingface.co/Sandy231/nsfw-image-detection-onnx-fp16/resolve/3fe379e0be2800d48a534d459d0963726c449f00/');
+assert.doesNotThrow(() => m.validateManifest(IMAGE_SAFETY_MODEL));
+assert.deepEqual(IMAGE_SAFETY_MODEL.files.map(file => file.path).sort(),
+  ['LICENSE', 'NOTICE.txt', 'README.md', 'SHA256SUMS', 'config.json', 'model.onnx', 'preprocessor_config.json']);
+assert.equal(m.totalBytes(IMAGE_SAFETY_MODEL), 171854609);
+assert(IMAGE_SAFETY_MODEL.files.some(file => file.path === IMAGE_SAFETY_MODEL.engineFile));
+
 // 16 files: the 15 in SHA256SUMS plus SHA256SUMS itself; 2,515,836,593 bytes.
 assert.equal(IMAGE_MODEL.files.length, 16);
 assert.equal(m.totalBytes(), 2515836593);

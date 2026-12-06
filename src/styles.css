@@ -2956,3 +2956,24 @@ button:disabled {
 .image-footer {
   margin-top: 24px;
 }
+
+/* Phase 3d: the crisis reply shown where the image would be (no image is made). */
+.image-crisis {
+  margin: 18px 0 0;
+  padding: 14px 16px;
+  max-width: 512px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--status-panel);
+  color: var(--text);
+}
+
+.image-crisis-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.image-crisis-note {
+  margin: 12px 0 0;
+  color: var(--muted);
+}
