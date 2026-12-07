@@ -44,7 +44,7 @@ const {
 const privacyReceipts = require('./privacy-receipt');
 const { createPermissionController } = require('./permission-policy');
 const { createChatStore, legacyChatIds, parseLegacyChats } = require('./chat-store');
-const { testHook, auditHook, ignoredTestSwitches, isThrowawayProfile } = require('./test-hooks');
+const { testHook, auditHook, ignoredTestSwitches } = require('./test-hooks');
 const { checkSender } = require('./ipc-policy');
 const APP_PATH = app.getAppPath();
 const APP_ROOT = path.resolve(__dirname, '..');
@@ -69,13 +69,13 @@ const { safeFetch, checkHopUrl, resolvePublicAddresses } = require('./safe-fetch
 const imageModelDownload = require('./image-model-download');
 const { IMAGE_MODEL, IMAGE_SAFETY_MODEL, SAFETY_ROUTE_PREFIX, validateManifest: validateImageModelManifest, requiredFreeBytes: imageModelRequiredFreeBytes } = require('./image-model-manifest');
 const { createImageModelTokens } = require('./image-model-token');
-// Phase 3c (decision C1): image generation is off unless the test-switch gate is open (unpackaged,
-// started from tests/electron/), the switch is set explicitly, AND the profile is a throwaway folder
-// in the system temp folder. Plain `npm start` and packaged builds can never turn it on (until 3d).
-const IMAGE_SWITCH_ON = hook('SOVEREIGN_TEST_IMAGE_GENERATION') === '1';
-const IMAGE_GENERATION_ENABLED = IMAGE_SWITCH_ON && isThrowawayProfile(process.env.SOVEREIGN_USER_DATA_DIR);
-if (IMAGE_SWITCH_ON && !IMAGE_GENERATION_ENABLED) console.warn('[Sovereign] Image generation stays off: the profile is not a throwaway folder in the system temp folder.');
-if (IMAGE_GENERATION_ENABLED) console.log('[Sovereign] Image generation is on (gated test run, throwaway profile).');
+// Phase 3e (F12, F13): image generation is on in the normal app. It still refuses until both pinned
+// models (SD-Turbo and the safety check) are downloaded and verified. The engine's test knobs
+// (data-image-engine) are passed to the worker only when this gated test switch is set; under
+// npm start and in packaged builds it is ignored and reported, like every test switch.
+const IMAGE_ENGINE_KNOBS_ALLOWED = hook('SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS') === '1';
+const { encodePng } = require('./png-write');
+const { applyMark } = require('./image-mark');
 const IMAGE_PAGE_URL = 'sovereign://image/';
 const IMAGE_PAGE_ORIGIN = 'sovereign://image';
 // The image tab has its own in-memory session (approved 2026-12-03). Only that session serves
@@ -507,7 +507,7 @@ function setupInternalProtocol() {
     ['bookmarks', 'bookmarks.html'],
     ['offline', 'offline-notice.html']
   ]);
-  if (IMAGE_GENERATION_ENABLED) pageFiles.set('image', 'image.html');
+  pageFiles.set('image', 'image.html');
 
   // scope 'default': every page except the image tab; scope 'image': the image tab's session only.
   const handlerFor = scope => request => {
@@ -597,7 +597,6 @@ async function serveImagePageFile(filePath) {
 // requests skip webRequest, so the token is what ties a request to the page.
 // Local files only: no net request, no safeFetch, no http(s).
 async function serveImageModelFile(request, parsed) {
-  if (!IMAGE_GENERATION_ENABLED) return new Response('Sovereign page not found', { status: 404 });
   const [, token = '', ...rest] = String(parsed.pathname || '').split('/');
   let relative = '';
   try { relative = decodeURIComponent(rest.join('/')); } catch { relative = ''; }
@@ -1378,9 +1377,9 @@ const imageTokenOwners = new WeakSet();
 function watchImageTokenOwner(contents) {
   if (!contents || contents.isDestroyed() || imageTokenOwners.has(contents)) return;
   imageTokenOwners.add(contents);
-  contents.once('destroyed', () => imageModelTokens.revokeAll());
+  contents.once('destroyed', () => { imageModelTokens.revokeAll(); releaseImageGeneration(contents); });
   contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) imageModelTokens.revokeAll();
+    if (isMainFrame && !isInPlace) { imageModelTokens.revokeAll(); releaseImageGeneration(contents); }
   });
 }
 
@@ -1418,6 +1417,7 @@ function imageEngineMessage(status) {
   if (status === 'partial') return `The image model isn't fully downloaded. ${IMAGE_MODEL_SETTINGS_TEXT}`;
   if (status === 'changed') return 'The image model files changed since they were checked.';
   if (status === 'chat-busy') return 'A chat answer is still being written. Try again when it has finished.';
+  if (status === 'image-busy') return 'An image is being made in another tab. Try again when it has finished.';
   // Approved block texts (Sandeep, 2026-12-04, E6).
   if (status === 'safety-absent') return "The image safety check isn't downloaded yet, so images can't be made. Download it in Settings → Image Model.";
   if (status === 'safety-changed') return "The safety check couldn't run, so no image is shown.";
@@ -1450,7 +1450,41 @@ function availableMemoryBytes() {
 
 // B1: before loading, compare every file's size and modified time with verified.json. Then check
 // there is enough memory (an unknown amount never blocks), and only then unload the chat model.
-async function prepareImageEngine(sender, { modelLoaded = false } = {}) {
+// Phase 3e (Sandeep, 2026-12-06): one generation at a time, app-wide. The tab that gets "ready"
+// holds the generation until its run ends (any outcome), it navigates, or it closes. Another tab
+// is refused before anything else happens, so it can't revoke the running tab's model tokens.
+let imageGenerationOwner = null;
+// The tab whose prepare is still running. Its lock is kept until prepare returns, even if its run
+// ends meanwhile (Stop), because prepare issues tokens, and issuing revokes every other token.
+let imageGenerationPreparing = null;
+function imageGenerationBusyFor(sender) {
+  if (!imageGenerationOwner) return false;
+  if (imageGenerationOwner.isDestroyed()) { imageGenerationOwner = null; return false; }
+  return imageGenerationOwner !== sender;
+}
+function releaseImageGeneration(sender) {
+  if (imageGenerationOwner === sender) imageGenerationOwner = null;
+}
+async function prepareImageEngine(sender, options = {}) {
+  if (imageGenerationBusyFor(sender)) return { status: 'image-busy', message: imageEngineMessage('image-busy'), idleMs: IMAGE_IDLE_UNLOAD_MS };
+  imageGenerationOwner = sender; // claimed now, so two tabs can't both get past the check
+  imageGenerationPreparing = sender;
+  let result;
+  try {
+    result = await prepareImageEngineChecks(sender, options);
+  } catch (error) {
+    releaseImageGeneration(sender);
+    throw error;
+  } finally {
+    if (imageGenerationPreparing === sender) imageGenerationPreparing = null;
+  }
+  // The page's run may have ended (Stop) while the checks ran: then nothing is held.
+  const runOpen = options.runId == null || (imageRuns.get(options.runId)?.senderId === sender.id);
+  if (result.status !== 'ready' || !runOpen) releaseImageGeneration(sender);
+  if (result.status === 'ready' && !runOpen) { imageModelTokens.revokeAll(); return { status: 'stopped', message: '', idleMs: IMAGE_IDLE_UNLOAD_MS }; }
+  return result;
+}
+async function prepareImageEngineChecks(sender, { modelLoaded = false } = {}) {
   imageModelTokens.revokeAll();
   const status = await imageModelFilesState();
   if (status !== 'ready') {
@@ -1469,7 +1503,7 @@ async function prepareImageEngine(sender, { modelLoaded = false } = {}) {
   const released = await releaseChatModels();
   if (released.busy) return { status: 'chat-busy', message: imageEngineMessage('chat-busy'), idleMs: IMAGE_IDLE_UNLOAD_MS };
   watchImageTokenOwner(sender);
-  return { status: 'ready', message: '', idleMs: IMAGE_IDLE_UNLOAD_MS, chatUnloaded: released.unloaded, tokens: imageModelTokens.issue() };
+  return { status: 'ready', message: '', idleMs: IMAGE_IDLE_UNLOAD_MS, chatUnloaded: released.unloaded, tokens: imageModelTokens.issue(), knobsAllowed: IMAGE_ENGINE_KNOBS_ALLOWED };
 }
 
 // "Check files": re-hash all pinned files on this device (no network, works Offline).
@@ -2157,7 +2191,9 @@ function scheduleSaveOpenSession() {
 }
 
 function rememberClosedTab(tab) {
-  const url = sanitizeRestorableUrl(tab?.url);
+  // Phase 3e (F11): a closed image tab comes back as an empty image page (only its address, which
+  // never carries a prompt); image tabs are still never restored after a restart.
+  const url = tab?.kind === 'image' ? IMAGE_PAGE_URL : sanitizeRestorableUrl(tab?.url);
   if (!url || url === DEFAULT_HOME) {
     return;
   }
@@ -3242,7 +3278,8 @@ function showPageContextMenu(tab, params) {
   if (!tab || tab.view.webContents.isDestroyed()) {
     return;
   }
-  // Phase 3c: no Save or Copy Image for generated images until 3e (and the 3d safety checks).
+  // Phase 3e (F5): no context menu on the image tab (no Copy Image or Save Image As): the only way
+  // out is Save image…, which always adds the mark and the metadata.
   if (tab.kind === 'image') {
     return;
   }
@@ -3610,7 +3647,7 @@ function createWebView() {
 function createTrustedInternalView(kind) {
   const view = new WebContentsView({
     webPreferences: {
-      ...(kind === 'image' && IMAGE_GENERATION_ENABLED ? { session: imageSession() } : {}),
+      ...(kind === 'image' ? { session: imageSession() } : {}),
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
@@ -3643,7 +3680,7 @@ function internalTabTitle(kind) {
     return 'Ask AI';
   }
   if (kind === 'image') {
-    return 'Image (test)';
+    return 'Create image';
   }
   return 'Sovereign Search';
 }
@@ -3661,7 +3698,7 @@ function internalUrlForKind(kind, options = {}) {
   if (kind === 'bookmarks') {
     return BOOKMARKS_PAGE_URL;
   }
-  if (kind === 'image' && IMAGE_GENERATION_ENABLED) {
+  if (kind === 'image') {
     return IMAGE_PAGE_URL;
   }
   if (kind === 'ask') {
@@ -3715,7 +3752,7 @@ function internalKindFromUrl(url) {
     if (host === 'search') {
       return 'search';
     }
-    if (host === 'image' && IMAGE_GENERATION_ENABLED) {
+    if (host === 'image') {
       return 'image';
     }
   } catch {
@@ -3954,6 +3991,14 @@ function setupApplicationMenu() {
           click: () => {
             const state = focusedWindowState() || createWindow();
             createTab(state, DEFAULT_HOME, true);
+          }
+        },
+        {
+          id: 'new-image-tab',
+          label: 'New Image Tab',
+          click: () => {
+            const state = focusedWindowState() || createWindow();
+            openImageTab(state);
           }
         },
         {
@@ -4751,6 +4796,7 @@ function setupNetworkMonitorForSession(ses) {
     recordPrivacyRedirect(details);
   });
   ses.webRequest.onBeforeRequest((details, callback) => {
+    countImageSessionRequest(ses, details.url);
     if (localKnowledgeRedirects.has(details.id)) { callback({ cancel: true }); return; }
     if (networkMode.isOffline() && offlineLayerOn('webrequest') && !networkDecision(details.url).allow) {
       recordOfflineBlocked(details);
@@ -5682,14 +5728,138 @@ onTrusted('ai:model-released', {}, (event, requestId, result = {}) => {
   if (result?.unloaded === true) wait.unloaded += 1;
   if (!wait.pending.size) wait.done();
 });
-if (IMAGE_GENERATION_ENABLED) {
-  handleTrusted('image-engine:prepare', { tabKinds: ['image'] }, (event, options) => prepareImageEngine(event.sender, { modelLoaded: options?.modelLoaded === true }));
-  handleTrusted('image-engine:check-files', { tabKinds: ['image'] }, () => checkImageModelFiles());
-  // Gated test runs only: open the image page (there is no entry point in the UI until 3e).
-  global.__sovereignOpenImagePage = () => {
-    const state = focusedWindowState() || [...windows.values()][0];
-    return state ? createInternalTab(state, 'image', true)?.id ?? null : null;
-  };
+// Phase 3e: the image page's channels (image tab only), and the new tab page's "Create an image".
+handleTrusted('image-engine:prepare', { tabKinds: ['image'] }, (event, options) => prepareImageEngine(event.sender, {
+  modelLoaded: options?.modelLoaded === true,
+  runId: Number.isInteger(options?.runId) ? options.runId : null
+}));
+handleTrusted('image-engine:check-files', { tabKinds: ['image'] }, () => checkImageModelFiles());
+handleTrusted('image-engine:begin', { tabKinds: ['image'] }, event => beginImageRun(event.sender));
+handleTrusted('image-engine:end', { tabKinds: ['image'] }, (event, runId, record) => endImageRun(event.sender, runId, record));
+handleTrusted('image-engine:save', { tabKinds: ['image'] }, (event, image) => saveGeneratedImage(event.sender, image));
+handleTrusted('image:open', { tabKinds: ['home'] }, event => {
+  const state = findWindowStateBySender(event.sender);
+  if (!state) throw new Error('No window for this page.');
+  openImageTab(state);
+  return true;
+});
+
+// Phase 3e (F10): every entry point opens an empty image page; no text is ever passed into it.
+function openImageTab(state) {
+  return state ? createInternalTab(state, 'image', true) : null;
+}
+
+// Phase 3e (F6, F7): one receipt per Generate click. The page says when it starts (nothing sent)
+// and how it ended ({ outcome, category, steps } only, checked in image-receipt.js). The network
+// count is what the image session's own monitor saw in between, never written in.
+let imageSessionRequests = 0;
+let nextImageRunId = 1;
+const imageRuns = new Map();
+const madeImageReceipts = new WeakMap();
+const imageNavigationWatched = new WeakSet();
+function countImageSessionRequest(ses, url) {
+  if (ses === imageSessionCache && /^(https?|wss?):/i.test(String(url || ''))) imageSessionRequests += 1;
+}
+let imageFilterVersionCache = '';
+function imageFilterVersion() {
+  if (imageFilterVersionCache) return imageFilterVersionCache;
+  const hash = require('node:crypto').createHash('sha256');
+  for (const file of ['image-safety.js', 'image-safety-names.js']) hash.update(fs.readFileSync(path.join(__dirname, file)));
+  imageFilterVersionCache = `${packageMetadata.version}+${hash.digest('hex').slice(0, 8)}`;
+  return imageFilterVersionCache;
+}
+function beginImageRun(sender) {
+  madeImageReceipts.delete(sender); // a new run replaces the image: Save needs the new one
+  const runId = nextImageRunId++;
+  imageRuns.set(runId, { senderId: sender.id, startCount: imageSessionRequests });
+  if (imageRuns.size > 50) imageRuns.delete(imageRuns.keys().next().value);
+  return runId;
+}
+function endImageRun(sender, runId, record) {
+  const run = imageRuns.get(runId);
+  if (!run || run.senderId !== sender.id) throw new Error('Unknown image run.');
+  imageRuns.delete(runId);
+  // The run is over, whatever its outcome. If its prepare is still running (Stop while checking),
+  // prepare releases the lock when it returns.
+  if (imageGenerationPreparing !== sender) releaseImageGeneration(sender);
+  const image = activeImageModelManifest();
+  const safety = activeSafetyModelManifest();
+  const receipt = privacyReceipts.createImageReceipt(record, {
+    networkCount: imageSessionRequests - run.startCount,
+    versions: { imageRepo: image.repo, imageRevision: image.revision, safetyRepo: safety.repo, safetyRevision: safety.revision, filterVersion: imageFilterVersion() }
+  });
+  if (record.outcome === 'made') {
+    madeImageReceipts.set(sender, receipt.id);
+    // A reload or navigation drops the image, so it can't be saved afterwards (one listener per tab).
+    if (!imageNavigationWatched.has(sender)) {
+      imageNavigationWatched.add(sender);
+      sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) madeImageReceipts.delete(sender);
+      });
+    }
+  }
+  return receipt;
+}
+
+// Phase 3e (D6, D7, F5): Save. The page sends only the 512 × 512 pixels it shows. Main always draws
+// the mark, writes the PNG with the fixed metadata, and asks where to save it. The path is never
+// sent back or recorded. Only an image whose run ended as "made" can be saved.
+const IMAGE_SAVE_BYTES = 512 * 512 * 4;
+function imageSaveName(date = new Date()) {
+  const two = n => String(n).padStart(2, '0');
+  return `ai-generated-${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}.png`;
+}
+async function saveGeneratedImage(sender, image) {
+  const receiptId = madeImageReceipts.get(sender);
+  if (!receiptId) throw new Error('There is no image to save.');
+  const input = image && typeof image === 'object' ? image : {};
+  const view = input.rgba;
+  if (input.width !== 512 || input.height !== 512 || !ArrayBuffer.isView(view) || view.byteLength !== IMAGE_SAVE_BYTES ||
+      Object.keys(input).some(key => !['width', 'height', 'rgba'].includes(key))) {
+    throw new Error('The image could not be saved.');
+  }
+  const pixels = new Uint8Array(IMAGE_SAVE_BYTES);
+  pixels.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+  let png = null;
+  try {
+    applyMark(pixels, 512, 512);
+    png = encodePng(pixels, 512, 512);
+    const state = findWindowStateBySender(sender);
+    const options = {
+      title: 'Save Image',
+      defaultPath: path.join(app.getPath('downloads'), imageSaveName()),
+      buttonLabel: 'Save',
+      filters: [{ name: 'PNG image', extensions: ['png'] }],
+      properties: ['showOverwriteConfirmation', 'createDirectory']
+    };
+    const ask = () => (state?.window && !state.window.isDestroyed()
+      ? dialog.showSaveDialog(state.window, options)
+      : dialog.showSaveDialog(options));
+    // A name ending in .png was confirmed by the dialog (it asks before replacing a file). A name
+    // without it gets .png added; that file is created only if it doesn't exist yet. If it does,
+    // the dialog opens again with the .png name, so the user is asked before anything is replaced.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const choice = await ask();
+      if (choice.canceled || !choice.filePath) return { ok: false, canceled: true };
+      if (/\.png$/i.test(choice.filePath)) {
+        await fs.promises.writeFile(choice.filePath, png);
+      } else {
+        try {
+          await fs.promises.writeFile(`${choice.filePath}.png`, png, { flag: 'wx' });
+        } catch (error) {
+          if (error?.code !== 'EEXIST') throw error;
+          options.defaultPath = `${choice.filePath}.png`;
+          continue;
+        }
+      }
+      privacyReceipts.addImageSaveRow(receiptId);
+      return { ok: true };
+    }
+    throw new Error('The image could not be saved.');
+  } finally {
+    pixels.fill(0);
+    if (png) png.fill(0);
+  }
 }
 
 handleTrusted('model-setup:cancel', {}, () => cancelModelSetup());

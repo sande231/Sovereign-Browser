@@ -1,4 +1,5 @@
 const { isLoopbackHost } = require('./network-mode');
+const { imageReceiptText, SAVE_ROW, ROW_HOST } = require('./image-receipt');
 let knowledgeEndpoint = '';
 function setKnowledgeEndpoint(value) {
   try { const u = new URL(value); knowledgeEndpoint = u.protocol === 'http:' && isLoopbackHost(u.hostname) ? u.origin : ''; } catch { knowledgeEndpoint = ''; }
@@ -28,6 +29,8 @@ const VALID_CATEGORIES = new Set([
   'model-download',
   // Phase 3b: a check done on this device (SHA-256), not a network request.
   'local-check',
+  // Phase 3e: image generation and saving, done on this device; not a network request.
+  'on-device',
   'permission',
   'blocked',
   'sensitive',
@@ -36,6 +39,8 @@ const VALID_CATEGORIES = new Set([
 ]);
 
 const PERMISSION_RECEIPT_ID = 'website-permissions';
+// Categories that are not network requests made by Sovereign.
+const NOT_NETWORK = ['permission', 'local-check', 'on-device'];
 const BLOCKED_WHAT_WAS_SENT = 'blocked (offline mode) – nothing sent';
 const LOCKED_WHAT_WAS_SENT = 'blocked (web search is off for this conversation) – nothing sent';
 
@@ -80,7 +85,7 @@ function cloudHostMatch(host) {
 
 function cloudCheck(entries) {
   // Permission and local-check entries are not network requests made by Sovereign.
-  const matches = [...new Set(entries.filter(entry => !['permission', 'local-check'].includes(entry.category)).map(entry => cloudHostMatch(entry.host)).filter(Boolean))];
+  const matches = [...new Set(entries.filter(entry => !NOT_NETWORK.includes(entry.category)).map(entry => cloudHostMatch(entry.host)).filter(Boolean))];
   if (matches.length > 0) {
     return {
       ok: false,
@@ -128,6 +133,8 @@ function originOnly(value) {
 }
 
 function buildSummary(receipt) {
+  // Phase 3e: image receipts carry their own summary, computed from the measured network count.
+  if (receipt.type === 'image-generation' && receipt.fixedSummary) return receipt.fixedSummary;
   if (receipt.crisis) return 'Nothing left this device: support information shown';
   const sensitive = receipt.entries.filter(entry => entry.category === 'sensitive');
   if (sensitive.length) return `Not sent: sensitive topic (${[...new Set(sensitive.map(entry => entry.topic))].join(', ')})` + (receipt.entries.some(entry => entry.category === 'local-knowledge') ? ' · local knowledge (Kiwix, 127.0.0.1)' : '') + (receipt.type === 'ask' ? ' · AI generated locally' : '');
@@ -137,7 +144,7 @@ function buildSummary(receipt) {
   const entries = allEntries.filter(entry => entry.category !== 'blocked');
   if (receipt.offline) {
     // Computed, never hard-coded: a leak must show up as a non-zero count.
-    const external = entries.filter(entry => !['permission', 'locked', 'local-check'].includes(entry.category) && !entry.localKnowledge).length;
+    const external = entries.filter(entry => ![...NOT_NETWORK, 'locked'].includes(entry.category) && !entry.localKnowledge).length;
     const blockedCount = blockedEntries.reduce((total, entry) => total + (Number(entry.count) || 1), 0);
     const head = [`Offline: ${external} external request${external === 1 ? '' : 's'}`];
     if (blockedCount > 0) head.push(`${blockedCount} blocked (offline mode)`);
@@ -285,7 +292,8 @@ function getReceipt(id) {
 
 function addEntry(receiptId, details = {}) {
   const id = safeString(receiptId, 100);
-  const receipt = getReceipt(id) || receipts[0] || createReceipt({ type: 'activity', label: 'Network activity' });
+  // An unknown id never lands in an image receipt (those hold only their own on-device rows).
+  const receipt = getReceipt(id) || receipts.find(item => item.type !== 'image-generation') || createReceipt({ type: 'activity', label: 'Network activity' });
   const target = getReceipt(receipt.id) || receipt;
   const category = VALID_CATEGORIES.has(details.category) ? details.category : 'other';
   if (category === 'blocked') {
@@ -293,14 +301,14 @@ function addEntry(receiptId, details = {}) {
   }
   const topic = category === 'sensitive' ? safeString(details.topic, 160) : '';
   // Refused requests keep the origin only: the path or query can hold the question.
-  let url = ['sensitive', 'locked'].includes(category) ? originOnly(details.url) : category === 'local-check' ? '' : cleanUrl(details.url);
+  let url = ['sensitive', 'locked'].includes(category) ? originOnly(details.url) : ['local-check', 'on-device'].includes(category) ? '' : cleanUrl(details.url);
   if (category === 'local-knowledge' && url) { const parsed = new URL(url); parsed.search = ''; url = parsed.href; }
   const localKnowledge = category === 'local-knowledge' && isKnowledgeLocal(url);
   const entry = {
     timestamp: timestamp(),
     category,
     method: safeString(details.method || 'GET', 12).toUpperCase() || 'GET',
-    host: localKnowledge ? 'local (Kiwix, 127.0.0.1)' : category === 'local-check' ? 'this device' : hostFromUrl(url),
+    host: localKnowledge ? 'local (Kiwix, 127.0.0.1)' : ['local-check', 'on-device'].includes(category) ? ROW_HOST : hostFromUrl(url),
     ...(category === 'local-knowledge' ? { localKnowledge } : {}),
     url,
     ...(category === 'sensitive' ? { topic } : {}),
@@ -375,14 +383,8 @@ function setOffline(value) {
   if (next === offlineMode) return;
   offlineMode = next;
   offlineReceiptId = '';
-  if (!next) {
-    for (const receipt of receipts) {
-      if (!receipt.offline) continue;
-      receipt.offline = false;
-      receipt.summary = buildSummary(receipt);
-      notify(receipt);
-    }
-  }
+  // Phase 3e (Sandeep, 2026-12-06): a receipt keeps the mode it was made in. Switching mode changes
+  // only receipts made afterwards; an Offline receipt still says "Offline: …" after going Online.
 }
 
 function isOffline() {
@@ -471,7 +473,7 @@ async function fetchWithReceipt(fetchImpl, receiptId, url, options = {}, details
     url,
     whatWasSent: details.whatWasSent
   });
-  const target = getReceipt(safeString(receiptId, 100)) || receipts[0];
+  const target = getReceipt(safeString(receiptId, 100)) || receipts.find(item => item.type !== 'image-generation');
   const entry = target?.entries[target.entries.length - 1];
   const settle = outcome => {
     if (!entry) return;
@@ -488,6 +490,40 @@ async function fetchWithReceipt(fetchImpl, receiptId, url, options = {}, details
     settle(`attempted, failed: ${failureReason(error)}`);
     throw error;
   }
+}
+
+// Phase 3e (F6–F8): one receipt per Generate click. `run` is only { outcome, category, steps },
+// checked by image-receipt.js; versions come from the main process's own manifests. query stays ''.
+function createImageReceipt(run, { networkCount = 0, versions } = {}) {
+  const { summary, rows } = imageReceiptText(run, { networkCount, versions });
+  const created = createReceipt({ type: 'image-generation', label: 'Image generation', query: '', localOnly: true });
+  const receipt = getReceipt(created.id);
+  for (const text of rows) {
+    receipt.entries.push({ timestamp: timestamp(), category: 'on-device', method: 'LOCAL', host: ROW_HOST, url: '', whatWasSent: text });
+  }
+  receipt.fixedSummary = summary;
+  receipt.summary = buildSummary(receipt);
+  receipt.cloudAi = cloudCheck(receipt.entries);
+  receipt.updatedAt = timestamp();
+  notify(receipt);
+  return sanitizeReceipt(receipt);
+}
+
+// The Save row (F8): added to the image's own receipt, or to a new "Image saved" receipt if that
+// one has dropped out of the kept list. Never the file name or folder.
+function addImageSaveRow(receiptId) {
+  let receipt = getReceipt(receiptId);
+  if (!receipt || receipt.type !== 'image-generation') {
+    const created = createReceipt({ type: 'image-generation', label: 'Image saved', query: '', localOnly: true });
+    receipt = getReceipt(created.id);
+    receipt.fixedSummary = 'Nothing left this device: image saved by you';
+  }
+  receipt.entries.push({ timestamp: timestamp(), category: 'on-device', method: 'LOCAL', host: ROW_HOST, url: '', whatWasSent: SAVE_ROW });
+  receipt.summary = buildSummary(receipt);
+  receipt.cloudAi = cloudCheck(receipt.entries);
+  receipt.updatedAt = timestamp();
+  notify(receipt);
+  return sanitizeReceipt(receipt);
 }
 
 function getLatestReceipt() {
@@ -545,6 +581,8 @@ module.exports = {
   PERMISSION_RECEIPT_ID,
   recordSearxngForwarding,
   createReceipt,
+  createImageReceipt,
+  addImageSaveRow,
   exportPayload,
   fetchWithReceipt,
   getOrCreateBackgroundReceipt,

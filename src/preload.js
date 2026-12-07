@@ -214,13 +214,32 @@ contextBridge.exposeInMainWorld('sovereign', {
       return () => ipcRenderer.removeListener('bookmarks:state', listener);
     }
   },
-  // Phase 3c: only the image page gets this (gated in main; the prompt is never sent over IPC).
+  // Phase 3c/3e: only the image page gets this (main also accepts it from the image tab only).
+  // The prompt is never sent over IPC.
   ...(location.host === 'image' ? {
     imageEngine: {
       // Only whether the page's model is still loaded (for the memory check); never the prompt.
-      prepare: options => ipcRenderer.invoke('image-engine:prepare', { modelLoaded: options?.modelLoaded === true }),
-      checkFiles: () => ipcRenderer.invoke('image-engine:check-files')
+      // The receipt run's id (a number) lets main hold the app-wide "one generation at a time" lock
+      // only while that run is open.
+      prepare: options => ipcRenderer.invoke('image-engine:prepare', {
+        modelLoaded: options?.modelLoaded === true,
+        ...(Number.isInteger(options?.runId) ? { runId: options.runId } : {})
+      }),
+      checkFiles: () => ipcRenderer.invoke('image-engine:check-files'),
+      // Phase 3e receipt: begin carries nothing; end carries only { outcome, category, steps }.
+      begin: () => ipcRenderer.invoke('image-engine:begin'),
+      end: (runId, record) => ipcRenderer.invoke('image-engine:end', Number(runId), {
+        outcome: String(record?.outcome || ''),
+        ...(record?.category ? { category: String(record.category) } : {}),
+        steps: Number(record?.steps)
+      }),
+      // Save: only the shown 512 × 512 pixels; main draws the mark and asks where to save.
+      save: image => ipcRenderer.invoke('image-engine:save', { width: image?.width, height: image?.height, rgba: image?.rgba })
     }
+  } : {}),
+  // Phase 3e (F10): the new tab page's "Create an image" (main accepts it from the new tab only).
+  ...(location.host === 'newtab' ? {
+    imagePage: { open: () => ipcRenderer.invoke('image:open') }
   } : {}),
   downloads: {
     getState: () => ipcRenderer.invoke('downloads:get-state'),

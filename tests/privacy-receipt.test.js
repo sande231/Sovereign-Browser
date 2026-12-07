@@ -202,8 +202,17 @@ assert(!JSON.stringify(receipts.getReceipts()).includes('SECRET123'));
 assert(!JSON.stringify(receipts.exportPayload()).includes('SECRET123'));
 receipts.addEntry(offline.id, { category: 'other', url: 'https://example.org/' });
 assert.match(receiptById(offline.id).summary, /^Offline: 1 external request ·/);
+// A receipt keeps the mode it was made in: going Online changes neither its flag nor its summary.
+const offlineSummary = receiptById(offline.id).summary;
 receipts.setOffline(false);
-assert.equal(receiptById(offline.id).offline, false);
+assert.equal(receiptById(offline.id).offline, true);
+assert.equal(receiptById(offline.id).summary, offlineSummary);
+const madeOnline = receipts.createReceipt({ id: 'online-after', type: 'ask' });
+assert.equal(receiptById(madeOnline.id).offline, false);
+receipts.setOffline(true);
+assert.equal(receiptById(madeOnline.id).offline, false, 'going Offline does not change an Online receipt');
+assert.equal(receiptById(offline.id).offline, true);
+receipts.setOffline(false);
 
 // Both trim paths count omitted rows, not aggregated attempts.
 for (const category of ['other', 'blocked']) {

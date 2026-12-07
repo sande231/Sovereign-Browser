@@ -12,15 +12,17 @@ const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
 // Phase 3d: `safety` picks the fixture classifier ('normal', 'nsfw', 'edge', 'nan', 'shape'), or
 // 'none' to leave the safety model off disk (a profile from before 3d).
-function makeImageFixtureProfile(name, { networkMode = 'offline', generation = true, env = {}, safety = 'normal' } = {}) {
+// Phase 3e: generation is always on; `knobs` turns on the gated engine test knobs (F12), and
+// `models: false` leaves both models off disk (a fresh install).
+function makeImageFixtureProfile(name, { networkMode = 'offline', knobs = true, env = {}, safety = 'normal', models = true } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `sovereign-${name}-`));
   fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
     ai: { autoDownloadModel: false, setupNoticeSeen: true }, startup: { continueWhereLeftOff: false }, session: { windows: [] }
   }));
   process.env.SOVEREIGN_USER_DATA_DIR = profile;
   process.env.SOVEREIGN_TEST_NETWORK_MODE = networkMode;
-  if (generation) process.env.SOVEREIGN_TEST_IMAGE_GENERATION = '1';
-  else delete process.env.SOVEREIGN_TEST_IMAGE_GENERATION;
+  if (knobs) process.env.SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS = '1';
+  else delete process.env.SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS;
   Object.assign(process.env, env);
 
   const revision = crypto.createHash('sha1').update(name).digest('hex');
@@ -55,10 +57,13 @@ function makeImageFixtureProfile(name, { networkMode = 'offline', generation = t
   const fileFor = p => path.join(modelDir, ...p.split('/'));
   const safetyFileFor = p => path.join(safetyDir, ...p.split('/'));
   const write = (target, bytes) => { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, bytes); };
-  for (const [p, b] of Object.entries(content)) write(fileFor(p), b);
-  if (safety !== 'none') for (const [p, b] of Object.entries(safetyContent)) write(safetyFileFor(p), b);
+  const install = () => {
+    for (const [p, b] of Object.entries(content)) write(fileFor(p), b);
+    if (safety !== 'none') for (const [p, b] of Object.entries(safetyContent)) write(safetyFileFor(p), b);
+  };
+  if (models) install();
   return {
-    profile, manifest, rootDir, modelDir, content, fileFor, sha,
+    profile, manifest, rootDir, modelDir, content, fileFor, sha, install,
     safetyManifest, safetyDir, safetyContent, safetyFileFor,
     // The 3b download records each file after its SHA-256 check; the same local check here, for the
     // image model and (unless 'none') the safety classifier.
@@ -67,7 +72,8 @@ function makeImageFixtureProfile(name, { networkMode = 'offline', generation = t
       const safetyResult = safety === 'none' ? { ok: true, failed: [], missing: [] } : await imageModelDownload.verifyModel({ rootDir, manifest: safetyManifest });
       return { ok: image.ok && safetyResult.ok, failed: [...image.failed, ...safetyResult.failed], missing: [...image.missing, ...safetyResult.missing] };
     },
-    cleanup: () => fs.rmSync(profile, { recursive: true, force: true })
+    // Chromium may still be writing into the profile while the app quits; never let that hide a result.
+    cleanup: () => { try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 }); } catch { /* left for the OS */ } }
   };
 }
 
@@ -84,4 +90,12 @@ async function waitFor(fn, label, ms = 30000, every = 100) {
   throw new Error(`Timed out waiting for ${label}${last ? `: ${last.message}` : ''}`);
 }
 
-module.exports = { makeImageFixtureProfile, delay, waitFor };
+// Phase 3e: open the image page the way a user does, through File → New Image Tab.
+function openImagePage() {
+  const { Menu } = require('electron');
+  const item = Menu.getApplicationMenu()?.getMenuItemById('new-image-tab');
+  if (!item) throw new Error('No "New Image Tab" menu item');
+  item.click();
+}
+
+module.exports = { makeImageFixtureProfile, delay, waitFor, openImagePage };

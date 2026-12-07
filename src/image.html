@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Image (test)</title>
+    <title>Create image</title>
     <link rel="stylesheet" href="./styles.css">
     <script src="./theme.js"></script>
   </head>
   <body class="settings-body">
-    <main class="settings-page image-page" aria-label="Image generation">
+    <main class="settings-page image-page" aria-label="Create image">
       <header class="settings-header">
-        <h1>Image</h1>
+        <h1>Create image</h1>
       </header>
       <section class="settings-section" aria-label="Describe the image">
         <label class="image-label" for="image-prompt">Describe the image</label>
@@ -37,15 +37,24 @@
         <p class="image-crisis-text" id="image-crisis-text"></p>
         <p class="image-crisis-note">No image was made.</p>
       </section>
+      <!-- Phase 3e: the label bar sits above the image and the image fits the view with it, so the
+           label is always seen with the image (3c must-fix). The image also carries the mark. -->
       <figure class="image-result" id="image-result" hidden>
-        <canvas id="image-canvas" width="512" height="512" aria-label="Generated image"></canvas>
-        <figcaption><strong>AI-generated image</strong><span>SD-Turbo, generated on this Mac</span></figcaption>
+        <figcaption class="image-caption-bar"><strong>AI-generated image</strong><span>SD-Turbo, generated on this Mac</span><button class="secondary-action compact-action image-save" id="image-save" type="button">Save image…</button></figcaption>
+        <canvas id="image-canvas" width="512" height="512" role="img" aria-label="AI-generated image, marked AI-generated in the bottom-right corner"></canvas>
       </figure>
+      <details class="image-receipt" id="image-receipt" hidden>
+        <summary>Privacy Receipt</summary>
+        <p class="image-receipt-summary" id="image-receipt-summary"></p>
+        <p class="image-receipt-cloud" id="image-receipt-cloud"></p>
+        <ul class="image-receipt-rows" id="image-receipt-rows"></ul>
+      </details>
       <footer class="image-footer"><strong>Powered by Stability AI.</strong></footer>
     </main>
     <script src="./sensitive-guard.js"></script>
     <script src="./image-safety-names.js"></script>
     <script src="./image-safety.js"></script>
+    <script src="./image-mark.js"></script>
     <script src="./image.js"></script>
   </body>
 </html>

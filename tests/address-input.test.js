@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { classifyAddressInput, looksLikeHostAddress } = require('../src/address-input');
+const { classifyAddressInput, looksLikeHostAddress, normalizeInternalUrl } = require('../src/address-input');
 
 const urls = [
   ['example.com', 'https://example.com/'],
@@ -61,4 +61,7 @@ assert.deepEqual(classifyAddressInput('sovereign://settings'), {
 for (const input of ['Python:', '3.11.2', 'user@example.com']) {
   assert.equal(looksLikeHostAddress(input), false, input);
 }
+// Phase 3e (F10): sovereign://image/ can be typed; it never keeps a query (no prompt in the address).
+assert.equal(normalizeInternalUrl('sovereign://image/'), 'sovereign://image/');
+assert.equal(normalizeInternalUrl('sovereign://image/?prompt=canary#x'), 'sovereign://image/');
 console.log('Address input tests passed.');

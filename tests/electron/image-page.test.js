@@ -1,7 +1,7 @@
 // Phase 3c: the sovereign://image/ page end to end, in a gated run with the tiny fixture model
 // (real page, real worker, ONNX Runtime WebGPU; no real weights, no network). Checks:
 //   - Generate draws an image with the "AI-generated image" caption and "Powered by Stability AI",
-//     the progress lines, and no Save of any kind (3e);
+//     the progress lines; Save only through the label bar (3e, image-ui.test.js);
 //   - Stop: within 2 s, both when the worker stops between steps and when it has to be ended;
 //   - the image model is unloaded (worker ended) after the idle time, not before;
 //   - the chat model is asked to unload first, and a chat answer in progress makes it wait (D9);
@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const { makeImageFixtureProfile, delay, waitFor } = require('../fixtures/image-fixture-profile');
+const { makeImageFixtureProfile, delay, waitFor, openImagePage } = require('../fixtures/image-fixture-profile');
 
 const IDLE_MS = 4000;
 // Online so a normal web tab can load from a local test server for the C3 check. Nothing here
@@ -40,7 +40,7 @@ async function main() {
   await waitFor(() => ask.executeJavaScript('Boolean(window.SovereignAIEngine) && typeof engineLoaded === "boolean"'), 'ask ready');
   await ask.executeJavaScript('window.__unloads = 0; window.SovereignAIEngine.unload = async () => { window.__unloads += 1; }; engineLoaded = true; true');
 
-  global.__sovereignOpenImagePage();
+  openImagePage();
   const page = await waitFor(async () => live().find(w => w.getURL().startsWith('sovereign://image/')), 'image page');
   await waitFor(() => page.executeJavaScript('Boolean(window.sovereign?.imageEngine) && document.body.dataset.imageState === "idle"'), 'image page ready');
   const pg = code => page.executeJavaScript(code, true);
@@ -50,7 +50,8 @@ async function main() {
   // Static page: footer, labels, no Save or download anywhere, caption hidden until an image exists.
   assert.equal(await text('.image-footer'), 'Powered by Stability AI.');
   assert.equal(await pg('document.querySelector("#image-result").hidden'), true);
-  assert.equal(await pg('[...document.querySelectorAll("button, a")].filter(e => /save|download|copy/i.test(e.textContent + (e.getAttribute("aria-label") || ""))).length'), 0);
+  // Phase 3e: the only way out is the one Save button in the label bar (disabled with no image).
+  assert.deepEqual(await pg('[...document.querySelectorAll("button, a")].filter(e => /save|download|copy/i.test(e.textContent + (e.getAttribute("aria-label") || ""))).map(e => [e.id, e.textContent, e.disabled])'), [['image-save', 'Save image…', true]]);
   assert.equal(await pg('document.querySelectorAll("a[download], a[href]").length'), 0);
   assert.equal(await pg('document.querySelector("#image-prompt").maxLength'), 500);
 
