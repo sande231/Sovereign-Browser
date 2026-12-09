@@ -1,13 +1,13 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { spawn } = require('node:child_process');
 const { app } = require('electron');
 const appRoot = path.resolve(__dirname, '../..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function run(extraEnv, args, expected, exitCode, quiet = false) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-switch-'));
+  const profile = makeTempDir('sovereign-switch-');
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   for (const name of Object.keys(env)) if (name.startsWith('SOVEREIGN_')) delete env[name];

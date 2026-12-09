@@ -1,8 +1,8 @@
 process.env.SOVEREIGN_TEST_NETWORK_MODE ||= 'online'; // Offline mode is tested in offline-mode.test.js.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { spawn } = require('node:child_process');
 const { app, BaseWindow, webContents } = require('electron');
 
@@ -36,7 +36,7 @@ function runPhase(nextPhase, profile) {
   });
 }
 function makeProfile() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-single-instance-'));
+  const dir = makeTempDir('sovereign-single-instance-');
   fs.writeFileSync(path.join(dir, 'preferences.json'), JSON.stringify({
     ai: { autoDownloadModel: false, setupNoticeSeen: true, setupCanceled: false },
     search: {}, downloads: {}, bookmarks: [],

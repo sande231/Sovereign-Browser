@@ -1,7 +1,7 @@
 process.env.SOVEREIGN_TEST_NETWORK_MODE ||= 'online'; // Offline mode is tested in offline-mode.test.js.
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { spawnSync } = require('node:child_process');
 const { app, BrowserWindow, webContents } = require('electron');
 
@@ -76,7 +76,7 @@ function runPhase(phase, profile, extraEnv = {}) {
 }
 
 function orchestrate() {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-chat-deletion-profile-'));
+  const profile = makeTempDir('sovereign-chat-deletion-profile-');
   fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
     ai: { autoDownloadModel: false, setupNoticeSeen: true, setupCanceled: false, saveChatsOnDevice: true },
     search: {},

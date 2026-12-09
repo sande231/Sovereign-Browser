@@ -1,10 +1,10 @@
 process.env.SOVEREIGN_TEST_NETWORK_MODE ||= 'online'; // Offline mode is tested in offline-mode.test.js.
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { app, clipboard, webContents } = require('electron');
 
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-media-chat-profile-'));
+const profile = makeTempDir('sovereign-media-chat-profile-');
 fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
   ai: {
     autoDownloadModel: false,

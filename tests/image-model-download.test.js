@@ -3,8 +3,8 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./fixtures/temp-dirs');
 const d = require('../src/image-model-download');
 
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -61,7 +61,7 @@ function fakeServer(options = {}) {
   return { fetchFile, log };
 }
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'image-model-dl-'));
+const tmp = () => makeTempDir('sovereign-image-model-dl-');
 const run = (rootDir, server, extra = {}) => {
   const rows = [];
   const promise = d.downloadModel({

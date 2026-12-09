@@ -1,8 +1,8 @@
 process.env.SOVEREIGN_TEST_NETWORK_MODE ||= 'online'; // Offline mode is tested in offline-mode.test.js.
 const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { app, webContents } = require('electron');
 
 const TABLE_CODE_FIXTURE = [
@@ -16,7 +16,7 @@ const TABLE_CODE_FIXTURE = [
   '```'
 ].join('\n');
 
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-model-chat-profile-'));
+const profile = makeTempDir('sovereign-model-chat-profile-');
 fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
   ai: {
     autoDownloadModel: false,

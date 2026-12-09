@@ -14,6 +14,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { spawn } = require('node:child_process');
 
 const CANARY = 'canaryhistq7';
@@ -83,7 +84,7 @@ function runChild() {
 function runParent() {
   const { app } = require('electron');
   const { makeImageFixtureProfile } = require('../fixtures/image-fixture-profile');
-  const resultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-image-history-out-'));
+  const resultDir = makeTempDir('sovereign-image-history-out-');
   const fixture = makeImageFixtureProfile('image-history', { networkMode: 'offline' });
   // Keep the session, so we can check no image tab is in it.
   const prefsFile = path.join(fixture.profile, 'preferences.json');

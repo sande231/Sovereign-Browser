@@ -2,8 +2,8 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const https = require('node:https');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./fixtures/temp-dirs');
 const { spawnSync } = require('node:child_process');
 const { safeFetch } = require('../src/safe-fetch');
 const { readSourcePages } = require('../src/source-reader');
@@ -13,7 +13,7 @@ const resolve = async host => {
 };
 const listen = server => new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', () => yes(server)); });
 async function main() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'safe-fetch-'));
+  const dir = makeTempDir('sovereign-safe-fetch-');
   let secret = 0, tls;
   const server = http.createServer((req, res) => {
     if (req.url === '/secret') { secret++; res.end('secret'); }

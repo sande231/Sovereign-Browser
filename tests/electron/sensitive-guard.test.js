@@ -1,12 +1,12 @@
 process.env.SOVEREIGN_TEST_NETWORK_MODE = 'online';
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const http = require('node:http');
 const { app, webContents, dialog } = require('electron');
 const { spawn } = require('node:child_process');
 const phase = process.env.SOVEREIGN_SENSITIVE_PHASE || 'orchestrate';
-const profile = process.env.SOVEREIGN_SENSITIVE_PROFILE || fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-sensitive-'));
+const profile = process.env.SOVEREIGN_SENSITIVE_PROFILE || makeTempDir('sovereign-sensitive-');
 process.env.SOVEREIGN_USER_DATA_DIR = profile;
 let count = 0, expectedQuery = '', matched = false;
 // Count only; never retain or print request URLs or questions.
@@ -67,12 +67,12 @@ async function orchestrate() {
  });
  await run('main', profile);
  for (const kind of ['fresh','old']) {
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sovereign-sensitive-prefs-'));
+  const dir=makeTempDir('sovereign-sensitive-prefs-');
   if (kind==='old') fs.writeFileSync(path.join(dir,'preferences.json'),JSON.stringify({ai:{autoDownloadModel:false,setupNoticeSeen:true}}));
   await run(kind,dir); await run('relaunch-standard',dir); await run('relaunch-strict',dir);
  }
  for (const name of ['ui-smoke','media-chat','safe-redirects','ask-layout','stage1-usability','offline-mode']) {
-  await run('9-'+name, fs.mkdtempSync(path.join(os.tmpdir(),'sovereign-sensitive-regression-')), path.join(__dirname,name+'.test.js'));
+  await run('9-'+name, makeTempDir('sovereign-sensitive-regression-'), path.join(__dirname,name+'.test.js'));
  }
  console.log('sensitive-guard Electron cases 1–22 passed');
 }

@@ -18,6 +18,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { execFile, execFileSync } = require('node:child_process');
 
 const MODEL_SRC = process.env.SOVEREIGN_IMAGE_LIVE_MODEL_DIR || '';
@@ -80,7 +81,7 @@ process.env.SOVEREIGN_TEST_NETWORK_MODE ||= 'offline';
 process.env.SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS = '1';
 process.env.SOVEREIGN_TEST_IMAGE_IDLE_MS = '20000';
 
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-image-live-'));
+const profile = makeTempDir('sovereign-image-live-');
 if (BASE) execFileSync('cp', ['-c', '-R', `${BASE}/.`, profile]);
 let prefs = {};
 try { prefs = JSON.parse(fs.readFileSync(path.join(profile, 'preferences.json'), 'utf8')); } catch { prefs = {}; }
