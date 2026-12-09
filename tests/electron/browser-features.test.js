@@ -132,9 +132,50 @@ async function main() {
     throw new Error(`Summary did not render expected output: ${JSON.stringify(debug)}`);
   }
 
+  // Settings reuse: opening Settings again switches to this window's Settings tab.
+  const stateOf = contents => contents.executeJavaScript('window.sovereign.getState()', true);
+  const settingsTabs = state => state.tabs.filter(tab => tab.kind === 'settings');
+  const pageTabId = (await stateOf(chrome)).activeTabId;
+  await chrome.executeJavaScript('window.sovereign.openSettings()', true);
+  const firstSettings = await waitFor(async () => settingsTabs(await stateOf(chrome))[0]);
+  await chrome.executeJavaScript('window.sovereign.openSettings()', true);
+  await delay(500);
+  const settingsState = await stateOf(chrome);
+  if (settingsTabs(settingsState).length !== 1 || settingsState.activeTabId !== firstSettings.id) {
+    throw new Error(`Opening Settings twice made ${settingsTabs(settingsState).length} Settings tabs.`);
+  }
+  if (liveContents().filter(contents => contents.getURL().startsWith('sovereign://settings/')).length !== 1) {
+    throw new Error('Opening Settings twice made more than one Settings page.');
+  }
+  await chrome.executeJavaScript(`window.sovereign.switchTab(${pageTabId})`, true);
+  await waitFor(async () => (await stateOf(chrome)).activeTabId === pageTabId);
+  await chrome.executeJavaScript('window.sovereign.openSettings()', true);
+  await waitFor(async () => (await stateOf(chrome)).activeTabId === firstSettings.id);
+  if (settingsTabs(await stateOf(chrome)).length !== 1) {
+    throw new Error('Opening Settings from another tab made a second Settings tab.');
+  }
+  await chrome.executeJavaScript(`window.sovereign.closeTab(${firstSettings.id})`, true);
+  await waitFor(async () => settingsTabs(await stateOf(chrome)).length === 0);
+  await chrome.executeJavaScript('window.sovereign.openSettings()', true);
+  const reopenedSettings = await waitFor(async () => settingsTabs(await stateOf(chrome))[0]);
+  if (reopenedSettings.id === firstSettings.id) {
+    throw new Error('A closed Settings tab was reused.');
+  }
+  await chrome.executeJavaScript(`window.sovereign.switchTab(${pageTabId})`, true);
+  await waitFor(async () => (await stateOf(chrome)).activeTabId === pageTabId);
+
   const beforeDetachState = await chrome.executeJavaScript('window.sovereign.getState()', true);
   await chrome.executeJavaScript(`window.sovereign.detachTab(${beforeDetachState.activeTabId}, { screenX: 520, screenY: 160 })`, true);
   await waitFor(() => chromeContents().length >= 2 ? true : null);
+
+  // A second window gets its own Settings tab; the first window keeps exactly one.
+  const secondChrome = chromeContents().find(contents => contents !== chrome);
+  await waitFor(async () => (await stateOf(secondChrome)).tabs.length > 0);
+  await secondChrome.executeJavaScript('window.sovereign.openSettings()', true);
+  await waitFor(async () => settingsTabs(await stateOf(secondChrome)).length === 1);
+  if (settingsTabs(await stateOf(chrome)).length !== 1) {
+    throw new Error('Opening Settings in a second window changed the first window\'s Settings tabs.');
+  }
 
   await chrome.executeJavaScript('window.sovereign.newTab()', true);
   const home = await waitFor(() => contentsByUrl('sovereign://newtab/'));
