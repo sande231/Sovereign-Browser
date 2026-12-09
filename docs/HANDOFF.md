@@ -11920,3 +11920,92 @@ Commit `17029f2` (= 3e), clean tree apart from the audit files. Steps: `~/sov-pl
 - **3f:** audits I-1 and I-2 PASS on `17029f2`; memory re-check 5 load runs plus the 100-image safe set, all exit 0, peaks 6.25–6.89 GiB; evidence C24–C32; README; RUNBOOK §7 and §8. The window-fit change was built, shown redundant on macOS by its control run, and reverted (H4).
 - **Phase 3 is done.** int8 scratch model files under `~/sov-plans/3c/spike/` removed; `quality/` kept.
 - **3f staging list (6 paths; staged by Claude, not committed):** `docs/HANDOFF.md`, `README.md`, `docs/evidence.md`, `docs/audits/RUNBOOK.md`, `docs/audits/2026-12-08-image-online-local.txt`, `docs/audits/2026-12-08-image-offline-local.txt`.
+
+### Fix branch 1: `fix/image-memory-units` (Sandeep approved Agent D's plan, 2026-12-09); committed 411ca66, merged (main 6ca53bc)
+- **Fix 1, GiB:** the low-memory message now says "about N GiB is free and it needs about 5.0 GiB" (`src/main.js`, `GB_TEXT` → `GIB_TEXT`; thresholds unchanged: 5 GiB, 3.5 GiB once loaded). Test first: the 7 message checks in `tests/electron/image-page.test.js`; control on the old code exit 1 ("2.4 GB is free").
+- **Fix 3, Settings reuse:** `openInternalPage` switches to the window's existing Settings tab; a closed one isn't reused; each window keeps its own; Downloads and Bookmarks unchanged. Test first in `tests/electron/browser-features.test.js`; control on the old code exit 1 ("Opening Settings twice made 2 Settings tabs.").
+- **Results:** image-page, browser-features, image-gate, image-offline, ipc-sender, navigation-guards, image-route, image-model-setup, image-safety, chat-deletion, offline-mode all exit 0; `npm run check` 0; `git diff --check` 0. Built by Agent D under the heavy-job lock (`~/sov-plans/locks/`); reviewed and staged by Claude (3 paths).
+- Worktree `~/Sovereign-Browser-fix` and the local branch removed after the merge.
+- **Temp folders:** 195 leftover test folders deleted from the macOS user temp folder (patterns `sovereign-*`, `image-model-dl-*`, `safe-fetch-*`, top level only, older than the deletion time): the 141 counted earlier plus 54 made by branch 1's suite runs. 24 MiB freed. Fix 2 (branch `fix/test-temp-cleanup`) stops new ones.
+
+### PLAN: image worker network test (Claude, 2026-12-09). Plan only; nothing built
+**Why.** The image receipt's network count is `countImageSessionRequest` in the image session's `webRequest.onBeforeRequest` (`src/main.js` ~4807, ~5768). A comment (`src/main.js:597`) notes that worker requests skip webRequest for the custom protocol, so it is unproven whether a request from the image worker (`src/image.js:225`, `./image/image-worker.mjs`) would be counted. The paper's §5 therefore says "can over-report" only (Sandeep accepted, 2026-12-09). Expected today: every such request is **blocked** by the CSP, because the image protocol serves every file, the worker script included, with `IMAGE_PAGE_CSP` (`connect-src 'self' sovereign://image-model`; `src/main.js:564`, `:588`).
+
+**Branch:** `fix/image-worker-requests`, from `main` after branch 2 merges; own worktree; built under the heavy-job lock.
+
+**Test (written first): new `tests/electron/image-worker-net.test.js`.**
+- Real app, fixture profile with the image models (as the image suites), **Online** mode, so the Offline layers aren't what stops a request; a local test server on `127.0.0.1` (http, plus a WebSocket endpoint) records every connection it receives, as ground truth.
+- Opens an image tab, starts a Generate with the slow fixture engine, and while the run is open, runs probes **inside the real image worker** through the Chrome DevTools Protocol (`webContents.debugger`, auto-attach to the dedicated worker, `Runtime.evaluate`; test-only, no app change):
+  1. `fetch('http://127.0.0.1:<port>/w-http')`;
+  2. `fetch('https://127.0.0.1:<port>/w-https')`;
+  3. `new WebSocket('ws://127.0.0.1:<port>/w-ws')`;
+  4. `fetch('sovereign://image-model/<no token>/unet/model.onnx')` and to another `sovereign://` page (`sovereign://settings/`);
+  5. the same probes from the image **page** itself, for comparison.
+- For each probe it records: rejected or not, any CSP violation, and whether the server saw the connection. After the run ends, it reads the run's receipt: `Network requests during this generation: N`.
+- **Pass:** every http(s)/ws probe is either (a) blocked, meaning rejected, a CSP violation and 0 connections at the server, or (b) counted, meaning the server saw it and the receipt's N includes it. Tokenless `sovereign://image-model` is refused (403 or not found), and other `sovereign://` pages aren't reachable from the worker.
+- **Control:** a temporary local edit of `IMAGE_PAGE_CSP` (`connect-src` adding `http: https: ws:`), restored afterwards. The probes then reach the server; the test must show whether the receipt counted them. This control is what tells us if a gap exists.
+
+**If a probe is neither blocked nor counted (a Privacy Receipt gap), proposed fix (a network-behaviour change: separate approval).**
+- The image session gets no network at all at the protocol level: in `getImageSession()`, `ses.protocol.handle` for `http`, `https`, `ws` and `wss` refuses every request and counts it. The page and worker don't need the network: models come from `sovereign://image-model`.
+- The receipt then counts every attempt, and nothing can leave. The same test, rerun, must show 0 server connections and each attempt counted. The Offline allowlist and the main session are unchanged.
+
+**Suites to rerun:** the new suite, `image-offline`, `image-ui`, `image-pixels`, `image-safety`, `image-route`; `npm run check`; `git diff --check`.
+**Files (test only, if no gap):** `tests/electron/image-worker-net.test.js` (new), `package.json` (scripts). With a gap, also `src/main.js` (after its approval).
+**Then:** paper §5 and evidence C26 may say "never under-report" only if the test shows (a) or (b) for every probe.
+
+#### Decisions needed (Sandeep)
+- **W1.** Approve this test plan (test only; no app change unless a gap is found). **Recommended.**
+- **W2.** If a gap is found: the fix above comes back to you as its own approval (network behaviour). **Recommended:** don't decide it now.
+
+#### W1 approved (Sandeep, 2026-12-09), with one condition
+- The control run (looser security rule) is done only in a scratch copy outside the repo, or behind the test-switch gate. It is never an edit to `src/` in the branch. After the build, `git status` must show `src/` unchanged.
+- Build as `fix/image-worker-requests` after branch 2 (`fix/test-temp-cleanup`) merges, holding the heavy-job lock.
+- W2 is not decided; it comes back only if a gap is found.
+
+### Team change: Codex builds in parallel (Sandeep, 2026-12-09)
+- Codex now works in parallel as a builder, in its own worktree. W1 is its first task: `~/Sovereign-Browser-w1` on `fix/image-worker-requests`, started after branch 2 merges.
+- Claude writes Codex's task from the approved plan, then reviews Codex's diff and test results before anything is staged.
+- Codex never edits this file. Claude records Codex's work here (the CHANGES summary and the REVIEW).
+- Shared heavy-job lock: `~/sov-plans/heavy.lock` (how to use it: `~/sov-plans/HEAVY-LOCK.txt`). Anyone running Electron suites, Qwen drafting, training or memory runs creates it first, with their name and the time, and deletes it after. Everyone waits while it exists. It replaces `~/sov-plans/locks/heavy/`.
+
+### Fix branch 2: `fix/test-temp-cleanup` (Claude, 2026-12-09): committed 6d01a9a, merged (main 6b05fef)
+- **What it does:** a shared test helper, `tests/fixtures/temp-dirs.js`, makes every test temp folder and deletes it when the test ends. A detached `/bin/sh` clean-up script deletes them again after the process has gone, which covers SIGKILL, app.exit() before ready, and late Chromium writes.
+- **Files:** 38, under `tests/` plus `package.json`. No `src/` change.
+- **Sandeep's conditions for the clean-up script (approved 2026-12-09), all met:**
+  - it deletes only real folders (not links) directly inside the temp folder, after resolving every link;
+  - only names like `sovereign-<words>-XXXXXX`;
+  - `makeTempDir` refuses any other prefix, so `image-model-dl-` became `sovereign-image-model-dl-` and `safe-fetch-` became `sovereign-safe-fetch-`.
+  - The unit test shows that a path outside the temp folder, a symlink, another app's folder and a `..` path are all refused. It fails against the older, looser version of the clean-up script.
+- **Only the test helper reads `SOVEREIGN_KEEP_TEST_DIRS`,** never the app; a test checks this.
+- **Checks:** `npm run check`, `git diff --check` and `git diff --cached --check` exited 0. All 32 Electron suites exited 0, and 0 test folders were left. Not run: media-chat-live (needs the internet) and auto-setup-shutdown (starts the model download).
+- **sensitive-guard:** 0 failures in 5 runs on the branch and 0 in 5 on main. The one earlier failure (case 9, ui-smoke, in a large batch before the clean-up script existed) didn't recur, so there is no P2 entry. The 75 test folders that main's runs left were deleted.
+- The worktree `~/Sovereign-Browser-tempclean` and the local branch were removed after the merge.
+
+### W1 CHANGES (Codex, recorded by Claude, 2026-12-09): `fix/image-worker-requests`
+- New `tests/electron/image-worker-net.test.js`, plus `package.json` (the `test:electron:image-worker-net` script and a `check:tests` entry). No `src/` change.
+- **What it probes:** during a real image run in Online mode, from the image worker (through the Chrome DevTools Protocol, flat auto-attach) and from the image page:
+  - http, https and WebSocket to a local 127.0.0.1 recorder;
+  - a model file without a valid token;
+  - `sovereign://settings/`.
+- Codex reported all checks exit 0. The control ran in a scratch copy, with the log in `/tmp/w1-control.log`.
+
+### W1 REVIEW (Claude, 2026-12-09)
+- **I reran everything under `~/sov-plans/heavy.lock`.** Logs are in `~/sov-plans/w1/`.
+  - **Baseline (real app):** all 6 http/https/ws probes, from the worker and from the page, were blocked by the security policy (a `connect-src` violation, rejected, 0 connections, receipt 0). The token-less model request was refused with 403 from both places. `sovereign://settings/` was blocked by the policy.
+  - **Control (my own scratch copy outside the repo, `connect-src` loosened for 127.0.0.1 only):** all 6 network probes reached the recorder and were counted (receipt 1 each). This includes the worker's, so worker http(s)/ws requests do pass the image session's webRequest filter.
+  - **Gap check (a scratch copy with the policy loosened and counting switched off, normal mode):** the test failed with `RECEIPT_GAP` and exit 1, and listed all 6. So the test fails when a probe is neither blocked nor counted.
+- **Deviations from the task:**
+  - no `import('http://…')` probe;
+  - the control script and results weren't kept in `~/sov-plans/w1-control/`, only `/tmp/w1-control.log`. My own control run replaces that evidence.
+  - `counted` means "the recorder saw it and the receipt count is ≥ 1". That is enough with one probe per run. An https probe opens 2 TCP connections (a TLS retry) for 1 counted request, so counting connections would be the wrong rule.
+- **Not changed:** the `src/main.js` comment "worker requests skip webRequest" is inaccurate for http(s)/ws. It's still true that protocol handlers get no Origin. Fix it in a later change if wanted.
+- **Result:** no receipt gap. 2 files staged (`package.json`, the new test); `src/` unchanged; `git diff --cached --check` 0.
+
+### W1 approved and merged; receipt wording (Sandeep, 2026-12-09)
+- W1 was merged (main f0fbe6a). The worktree `~/Sovereign-Browser-w1` and the local branch were removed.
+- **Approved wording, limited to http, https and WebSocket:**
+  - **Evidence C26 (this branch, `docs/receipt-worker-proof`):** cites `tests/electron/image-worker-net.test.js`, and its status now says the count "can over-report (any image-tab request during the run) but never under-report for these request types".
+  - **Paper §5 and §8 (paper worktree):** worded the same way.
+- **Later, with the next `src/` change, not now:**
+  - fix the outdated `src/main.js` comment saying worker requests skip the request filter (for http(s)/ws they don't; protocol handlers still get no Origin);
+  - add the missing module-import probe (`import('http://…')`) to `tests/electron/image-worker-net.test.js`.
