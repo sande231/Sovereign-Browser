@@ -11831,3 +11831,92 @@ Both use the RUNBOOK's summary header, capture terminal and `scripts/audit-compa
   - §9 decisions 1–10 approved as recommended;
   - #11 (done criteria) waits until Sandeep has read §6;
   - **no Phase 4 work until Phase 3 is DONE.**
+
+### 3f audits (Sandeep ran them, Claude ran the terminal steps, 2026-12-08): both PASS
+Commit `17029f2` (= 3e), clean tree apart from the audit files. Steps: `~/sov-plans/3f/audit-steps.md` (they become RUNBOOK §7 and §8 after this).
+- **I-1 `image-online-local`** (`docs/audits/2026-12-08-image-online-local.txt`): PASS. Captured but not in receipt: none; bare IPs: none. Matched only `huggingface.co`, `us.aws.cdn.hf.co`; DNS only `dns:2001:558:feed::1` (a system nameserver). 4 image receipts, all "0 network requests" (3 made, 1 blocked: sexual or nude content). Test word 0 / 0 / 0. Raw export: 0 unattributed requests, no cloud-AI flag, no prompt words (the only "nsfw" text is the safety model's repo name).
+- **I-2 `image-offline-local`** (`docs/audits/2026-12-08-image-offline-local.txt`): PASS. Capture ran (redirector started 19:58:42) and logged 0 hosts, 0 `dns:` lines. Receipt hosts only `this device` and the Kiwix local check. 4 image receipts, all Offline and "0 network requests" (made, stopped, blocked, made). Whole-machine tcpdump: 238 lines, 0 naming huggingface.co / hf.co. Test word 0 / 0 / 0.
+- **Not exercised in I-2:** the Offline download refusal. With the models ready, Settings shows "Ready: 23 files verified" and no Check files or Download button. Note added to the I-2 file. C25 cites `image-model-setup` (b) and `image-model-download` for "no download Offline", not the audit (Sandeep, 2026-12-08). RUNBOOK §8 step 1 will say what the page really shows.
+- Clean-up done by Sandeep: raw files moved to `~/sov-audit-raw-3f/`, profiles removed, Mitmproxy Redirector `[activated disabled]`.
+
+### 3f PLAN addition (Claude, 2026-12-08): fit restored windows into the visible screen. Plan only; nothing built
+**Seen in I-2:** at Sandeep's window size the bottom of the image, with the corner mark, was below the visible screen.
+**Cause found in the code (pre-existing, not 3e):** `restoreSavedSessionWindows()` passes the saved `x, y, width, height` straight to `createWindow()`. Nothing fits them to the display's visible area (`workArea`: the screen minus the menu bar and Dock), and nothing handles a display that is no longer connected. The I-1 profile saved a window of 1920 × 1050 at y = 30 on the 1080p external display, so its bottom edge sat on the screen edge; I-2 restored that. The image page fits its own window correctly (3e budget: 20 px of overhead against the 28 px allowed; `border-box`), so a window that extends under the Dock or off the screen hides the image's bottom. Which display and where the Dock was isn't confirmed yet; the plan covers both.
+
+**Change (small, no network, no new dependency):**
+1. New `src/window-bounds.js`, pure (no Electron import): `fitWindowBounds(saved, displays, primary, minimum = { width: 760, height: 500 })`.
+   - **Which display:** the one whose `workArea` overlaps the saved rectangle most. No overlap (display disconnected, or a moved arrangement) or no saved position → the primary display, window centred in its `workArea`.
+   - **Size:** saved size (default 1200 × 820 if missing or not a positive finite number), capped at the `workArea` size, never below the window minimum 760 × 500 unless the `workArea` itself is smaller.
+   - **Position:** moved just enough that the whole window is inside the `workArea` (a window that already fits is returned unchanged).
+   - Non-finite, negative or absurd values are treated as missing.
+2. `src/main.js` `restoreSavedSessionWindows()`: calls it with `screen.getAllDisplays()` and `screen.getPrimaryDisplay()` before `createWindow()`. Nothing else changes: new windows (1200 × 820, placed by macOS) and detached tabs (already clamped by `makeDetachedWindowBounds`) stay as they are.
+3. `package.json`: the unit test added to `npm run check`; the new Electron suite added to `check:tests` and as `test:electron:window-restore`.
+
+**Tests (written first; each exits non-zero on failure):**
+- `tests/window-bounds.test.js` (unit, in `npm run check`):
+  - the I-2 case: 1920 × 1050 at (1470, 30) on an external display whose `workArea` is shorter (Dock at the bottom) → height capped, whole window inside;
+  - saved display gone: bounds at x = 1470 with only the built-in display → moved to the built-in display, capped and centred;
+  - a window that fits → unchanged;
+  - partly off the right or bottom edge → moved in, size kept;
+  - no bounds / NaN / negative / huge → default size, centred on the primary display;
+  - a `workArea` smaller than 760 × 500 → the window is the `workArea` size.
+- `tests/electron/window-restore.test.js` (real app, throwaway profile): writes a saved session with (a) a window far off-screen (x = 100000) and (b) one taller than the primary display, starts the app, and checks each restored window lies inside a display's `workArea`. A control run with the call removed must fail.
+- Re-run: `npm run check`, `image-ui`, `ui-smoke`, `single-instance`, `browser-features` (tab detach), `image-history` (restart path).
+
+**Audits:** this changes window geometry only (no request, receipt or Offline path), so I-1 and I-2 stay valid for the network claims and are not re-run. The audited 3e commit merges unchanged; this fix goes in the 3f PR with the docs and audit files.
+
+**Manual check for Sandeep:** with Sovereign on the external display at full height, Cmd-Q, start again: the whole window, and an image's corner mark, are above the Dock. Then quit, disconnect the external display, start again: the window opens on the laptop screen, fully visible.
+
+#### Decisions needed (Sandeep)
+- **H1.** Approve this plan (module, the one call in restore, the two tests). **Recommended.**
+- **H2.** Scope: restored windows only. **Recommended.** Alternative: also fit brand-new windows (1200 × 820) on a screen shorter than that.
+- **H3.** Order: the fix goes into the 3f PR; 3e (audited `17029f2`) merges unchanged; no audit re-run. **Recommended.**
+
+### 3f approval, window fit (Sandeep, 2026-12-08)
+- H1 and H3 approved. **H2: fit new windows too** (a new 1200 × 820 window must fit the visible area), with a test.
+
+### 3f window fit: built (Claude, 2026-12-08), and what the control showed
+- `src/window-bounds.js` (new, pure) `fitWindowBounds()`; `src/main.js` `createWindow()` calls it with `screen` data, so restored, new and detached windows all go through it (one call site); `tests/window-bounds.test.js` (new, in `npm run check`; includes the I-2 bounds, display gone, new window on a 711 px tall area, bad values, tiny area); `tests/electron/window-restore.test.js` (new; `check:tests` and `test:electron:window-restore`).
+- **Results:** `npm run check` 0; `git diff --check` 0; window-restore 0, ui-smoke 0, single-instance 0, browser-features 0, image-ui 0, image-history 0.
+- **Control (fit removed from `createWindow`): window-restore still exits 0.** macOS itself already fits a window into the visible area when it is shown: the taller-than-screen and under-the-Dock windows came out 857 px tall, the window from a missing display was moved onto the external display. So the real-app test cannot tell the fix from no fix on this Mac; only the unit test checks the logic.
+- **This Mac's visible areas:** laptop `0,33 1470 × 858` (Dock at the bottom), external `1470,30 1920 × 1050` (no Dock). I-1's saved window (1920 × 1050 at 1470, 30) and I-2's final one (1200 × 820 at 135, 68) both already fit. **The I-2 cut-off is therefore not explained by window bounds;** the cause is still open (manual test 2, with a screenshot).
+- **H4 (Sandeep):** keep the fix (harmless, makes the behaviour explicit and platform-independent, but no observable change on macOS) or revert it (`src/window-bounds.js`, both tests, the `main.js` and `package.json` lines). **Recommended: revert**, per "keep changes small"; the unit test would be guarding code that macOS makes redundant.
+
+### 3f window fit: reverted (Sandeep approved H4, 2026-12-08). No app change
+- **Control run:** with the fit removed, `window-restore` still exited 0. macOS already fits restored and new windows into the visible area when they are shown (the too-tall and under-the-Dock windows came out 857 px tall; the window from a missing display was moved onto a connected one; a new window opened at 1200 × 820 inside the visible area).
+- **Likely cause of the I-2 cut-off** (Sandeep: Sovereign was on the MacBook screen): I-2's profile was a copy of I-1's, so the window opened at I-1's saved 1920 × 1050 on the external display, whose visible area it fits exactly. Dragged onto the 1470 × 857 laptop visible area, it kept its height (macOS doesn't resize a window on a drag), so the bottom of the page, with the image's corner mark, was below the visible area. Inferred from the saved bounds at the start and end of the run; the window was 1200 × 820 when the app quit, which fits. The image page fits its own window correctly; manual test 2 rechecks it, with a screenshot if anything is cut off.
+- **Dock:** Sandeep recalled it on the right; macOS reports it at the bottom of the laptop screen (no `orientation` set; the laptop visible area ends 66 px above the screen's bottom).
+- **No app change was made:** `src/window-bounds.js`, `tests/window-bounds.test.js` and `tests/electron/window-restore.test.js` deleted; `src/main.js` and `package.json` restored to `17029f2`. The window-fit plan above is withdrawn.
+
+### 3e manual tests, final (2026-12-09), on `17029f2`
+- **By hand (Sandeep):** 1 (new tab "Create an image" opens Create image), 2 (default size: caption bar, Save image…, whole image and mark in view), 3 (saved; the file was in `~/Downloads/audit.png`, not the Desktop). Claude checked that file: 512 × 512; mark box SHA-256 = the golden value; `strings` shows "AI-generated image" and `trainedAlgorithmicMedia`; no prompt words.
+- **Automated through the real UI** (`~/sov-plans/manual-3e-final/`: `run-3e-final.js`, `run-3e-restore.js`, `results*.json`, screenshots, saved PNGs in `saved/`). Throwaway profiles `/tmp/sov-3e-final-*`, models cloned in, Offline, safe prompts; crisis phrase from the approved image-safety suite. Native Save dialogs answered from a queue (all calls recorded); nothing saved to Downloads. Both runs exit 0.
+  - 1 (other entry points): File → New Image Tab and typed `sovereign://image/` open an empty Create image page.
+  - 2 (760 × 500 resized and new; with the sidebar at 760 × 500 and 1200 × 820): label, Save image…, whole image and mark in view in every case (smallest: image shown at 215 px).
+  - 3 (proposed name): `~/Downloads/ai-generated-2026-12-09-1027.png`, with overwrite confirmation.
+  - 4 (name without .png): existing `keep.png` → a second dialog proposes `keep.png` (with overwrite confirmation), file replaced only after it, no bare `keep` file; new name → `fresh.png` in one dialog. All saved files: golden mark, metadata, no prompt. macOS's own "Replace?" prompt can't be driven, so it wasn't seen.
+  - 5: page receipt "Nothing left this device: image made on this Mac · 0 network requests", five rows plus one "Saved by you" row per save, no file name; Ask history lists "Image generation", rows "On this device (no network)".
+  - 6: crisis box = the fixed reply plus "No image was made."; receipt "no image made (blocked)", no category, no crisis flag, prompt in no receipt.
+  - 7: B refused with the busy message while A was loading, no image and no receipt for B; A finished "Done"; B then generated.
+  - 8: Offline: "Image search needs Online mode…", no image tab opened.
+  - 9: 8 Offline receipts unchanged after going Online; a receipt made Online stays Online after going Offline.
+  - 10: Reopen Closed Tab → empty page. Restart with "continue where you left off" ON (the base has it off, so a separate run): other tabs restored, image tab not; prompt not in preferences. Canary in 0 profile files and not in app output; 0 new image files in the profile.
+  - 11: "The image model isn't downloaded. Download it in Settings → Image Model."; no worker, no download, no receipt.
+- Clean-up: all `/tmp/sov-3e-*` profiles and `~/Downloads/audit.png` deleted; no `ai-generated-*.png` in Downloads.
+- **Draft correction for G6:** the memory figures are GiB (limit 7 GiB). 3f peaks: 6.25, 6.89, 6.83, 6.52, 6.82 GiB (load runs), 6.86 GiB (safe set); 3e's highest 6.96 GiB. The README must say GiB (6.96 GiB is 7.5 GB).
+
+### 3f approvals (Sandeep, 2026-12-09)
+- G5 approved. G6 approved with Claude's two corrections (memory in GiB; "image audits passed 2026-12-08"), the pre-load check in GiB, and the abstract clause with its limit. RUNBOOK §7 and §8 to be written, with the I-2 step 1 fix.
+
+### 3f CHANGES (Claude, 2026-12-09)
+- `docs/evidence.md`: new section "Local image generation", C24–C32 (C30 ⚠️, the rest ✅; C25's "no download Offline" cites `image-model-setup` (b) and `image-model-download`, not I-2); C3 scope, C19 recount (40 unit files, 34 Electron suites; 3f sweep 33 × 0, `media-chat-live` 1), C21 licences; "Last updated" 2026-12-09.
+- `README.md`: "Local image generation (C24–C32)" section; two guarantees rows (memory in GiB: 6.25–6.96 GiB measured); Phase 3 status line (audits passed 2026-12-08; refuses below 5 GiB free, 3.5 GiB once the model is loaded, as in `src/main.js`), and Phase 3 added to the Done line; licences and credits; Privacy Receipt scope; the abstract clause ("…no network requests while an image is made (the models are a one-time 2.7 GB download)").
+- `docs/audits/RUNBOOK.md`: §7 (I-1) and §8 (I-2), from `~/sov-plans/3f/audit-steps.md` as run, with step 1 as the page really is ("Ready: 23 files verified", no Check files or Download button), tcpdump started before Sovereign, the window-size note, and the clean-up.
+- `npm run check` 0; `git diff --check` 0.
+- **Follow-up, not changed (user-facing text, needs approval):** the low-memory message in `src/main.js` says "about N GB is free and it needs about 5.0 GB", but the numbers are GiB (`GB_TEXT` divides by 1024³). Suggest "GiB" or converting to GB in a later task.
+
+### 3e DONE and 3f DONE (Sandeep, 2026-12-09)
+- **3e:** caption fix, Save with the mark and metadata, no history, image receipt, entry points, generation on, one generation at a time; manual tests all passed (by hand 1–3; automated 1–11, macOS's own "Replace?" prompt and Online image search not exercised).
+- **3f:** audits I-1 and I-2 PASS on `17029f2`; memory re-check 5 load runs plus the 100-image safe set, all exit 0, peaks 6.25–6.89 GiB; evidence C24–C32; README; RUNBOOK §7 and §8. The window-fit change was built, shown redundant on macOS by its control run, and reverted (H4).
+- **Phase 3 is done.** int8 scratch model files under `~/sov-plans/3c/spike/` removed; `quality/` kept.
+- **3f staging list (6 paths; staged by Claude, not committed):** `docs/HANDOFF.md`, `README.md`, `docs/evidence.md`, `docs/audits/RUNBOOK.md`, `docs/audits/2026-12-08-image-online-local.txt`, `docs/audits/2026-12-08-image-offline-local.txt`.
