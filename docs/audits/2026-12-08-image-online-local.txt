@@ -1,0 +1,44 @@
+Sovereign privacy audit: image-online-local
+Date: 2026-12-08 19:58:21 EST
+Commit: 17029f2 (1 uncommitted files)
+Electron: 38.8.6
+macOS: 26.6.2 (arm64)
+mitmproxy: Mitmproxy: 12.2.3 binary
+Capture: mitmproxy local capture mode, target = Sovereign's node_modules/electron/dist/Electron.app/ (main process and helpers), TLS passthrough (--ignore-hosts '.*'), no CA installed, loopback not logged, nameless connections as IP:port, macOS resolver lookups made for Sovereign as dns:<server>, no SOVEREIGN_AUDIT_PROXY
+System nameservers (dns: lines accepted only for these): 2001:558:feed::1,2001:558:feed::2,75.75.75.75,75.75.76.76
+SearXNG image: 
+Kiwix image: 
+ZIM files: wikipedia_en_100_2026-08.zim 
+Mode: Online (base copy switched to Online; image models downloaded during the run)
+Profile: APFS clone of ~/sov-audit-base at /tmp/sov-audit-image-online; chat model cached; no image models before the run
+SOVEREIGN_ variables exported in this shell: (none)
+
+MATCHED:
+  huggingface.co
+  us.aws.cdn.hf.co
+
+IN NETWORK CAPTURE BUT NOT IN RECEIPT:
+  (none)
+
+BARE IPs IN CAPTURE, NO HOSTNAME (check by hand):
+  (none)
+
+IN RECEIPT BUT NOT IN CAPTURE:
+  local (kiwix, 127.0.0.1)
+  this device
+
+System nameservers given: 2001:558:feed::1, 2001:558:feed::2, 75.75.75.75, 75.75.76.76
+DNS VIA SYSTEM RESOLVER (macOS lookups made for Sovereign; server only):
+  dns:2001:558:feed::1
+
+DNS TO OTHER SERVERS, NOT A SYSTEM NAMESERVER (check by hand):
+  (none)
+
+PASS: no uncaptured hosts and no cloud-AI hosts
+Hosts captured: 3
+Image receipts: 4
+  Nothing left this device: image made on this Mac · 0 network requests
+  Nothing left this device: no image made (blocked: sexual or nude content) · 0 network requests
+  Nothing left this device: image made on this Mac · 0 network requests
+  Nothing left this device: image made on this Mac · 0 network requests
+Test word in capture / receipts / this file: 0 / 0 / 0

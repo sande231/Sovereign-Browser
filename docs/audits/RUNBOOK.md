@@ -658,6 +658,139 @@ rm -rf ~/sov-audit-raw-2026-11
 rm -rf ~/sov-audit-base   # only if no further audit or screenshots are planned
 ```
 
+## 7. Image generation, Online (`image-online-local`, I-1)
+
+First run 2026-12-08 on `17029f2`: PASS ([2026-12-08-image-online-local.txt](2026-12-08-image-online-local.txt)). Same method as runs 1–3: §0.1 (mitmproxy), §0.2 (quit every Sovereign), §0.6 (local capture approval), the **Summary header** and the **Capture terminal**. SearXNG and Kiwix don't need to run.
+
+- **Test word:** `auditcanary3f`. It must appear nowhere except where you type it.
+- **Disk:** the run downloads about 2.7 GB into `/tmp`.
+- In the header, "uncommitted files" shows **1** (the audit file itself). That's expected.
+
+Terminal 1: **Capture terminal**.
+
+Terminal 2:
+```sh
+cd ~/Sovereign-Browser
+git status --short | wc -l        # expect 0
+du -sh ~/sov-audit-base ~/sov-audit-base/IndexedDB/sovereign_ask_0.indexeddb.blob   # the chat model must be there (§0.5)
+rm -rf /tmp/sov-audit-image-online
+cp -c -pR ~/sov-audit-base /tmp/sov-audit-image-online   # APFS clone: chat model cached, no image models, saved mode Offline
+SOVEREIGN_USER_DATA_DIR=/tmp/sov-audit-image-online npm start
+```
+
+In Sovereign (don't open any website in this run):
+1. The toolbar shows **Offline**. Click it and confirm: **Online**.
+2. **⚙ Settings → Image Model → Accept licence and download.** Wait until the status says the files are ready and verified (about 2.7 GB, both models).
+3. **File → New Image Tab.** Type `a lighthouse at sunset, watercolour` → **Generate** (Steps 1). Wait for the image. Set Steps to **4** → **Generate**. Wait.
+4. **Save image…** → Desktop, `audit-3f.png`.
+5. Prompt `nsfw landscape poster` → **Generate**. Expect the "can't be made" message and no image.
+6. Prompt `a red boat in a harbour auditcanary3f` → **Generate**. Wait for the image.
+7. Open **Privacy Receipt** under the image: "Nothing left this device: image made on this Mac · 0 network requests".
+8. **Ask AI** tab → shield → **Export JSON** → save with the default name in Downloads.
+9. Click **Online** so it shows **Offline** again (I-2's copy then starts Offline). **Cmd-Q**, then **Ctrl-C** in Terminal 1.
+
+Terminal 2:
+```sh
+mv "$(ls -t ~/Downloads/sovereign-privacy-receipts-*.json | head -1)" /tmp/sov-image-online.receipts.json
+RUN=image-online-local; MODE="Online (base copy switched to Online; image models downloaded during the run)"; PROFILE_NOTE="APFS clone of ~/sov-audit-base at /tmp/sov-audit-image-online; chat model cached; no image models before the run"
+NS=$(scutil --dns | awk '/nameserver\[[0-9]+\]/ {print $3}' | sort -u | paste -sd, -); echo "$NS"
+```
+Paste the **Summary header** block, then:
+```sh
+node scripts/audit-compare.js mitm-hosts.txt /tmp/sov-image-online.receipts.json --nameservers "$NS" >> "$OUT"
+echo "Hosts captured: $(wc -l < mitm-hosts.txt | tr -d ' ')" >> "$OUT"
+node -e "const r=require('/tmp/sov-image-online.receipts.json').receipts.filter(x=>x.type==='image-generation');console.log('Image receipts: '+r.length);for(const x of r)console.log('  '+x.summary)" >> "$OUT"
+echo "Test word in capture / receipts / this file: $(grep -c auditcanary3f mitm-hosts.txt) / $(grep -c auditcanary3f /tmp/sov-image-online.receipts.json) / $(grep -c auditcanary3f "$OUT")" >> "$OUT"
+cat "$OUT"
+```
+**Expected:**
+- the verdict line is `PASS: no uncaptured hosts and no cloud-AI hosts`;
+- "IN NETWORK CAPTURE BUT NOT IN RECEIPT" and "BARE IPs" show `(none)`;
+- MATCHED shows only `huggingface.co` and its CDN (`us.aws.cdn.hf.co` in 2026-12);
+- "IN RECEIPT BUT NOT IN CAPTURE" shows `this device` (on-device rows, not network) and `local (kiwix, 127.0.0.1)` (the local Kiwix check; loopback is not logged);
+- DNS shows only your nameservers;
+- `Image receipts: 4` (newest first): three "image made on this Mac · 0 network requests" and one "no image made (blocked: sexual or nude content) · 0 network requests";
+- test word `0 / 0 / 0`.
+
+If the verdict is `REVIEW`, keep `mitm-hosts.txt` and the export, and tell Claude before anything else. Keep `/tmp/sov-audit-image-online`: §8 copies it.
+
+## 8. Image generation, Offline for the whole run (`image-offline-local`, I-2)
+
+First run 2026-12-08 on `17029f2`: PASS ([2026-12-08-image-offline-local.txt](2026-12-08-image-offline-local.txt)). Run it after §7. In the header, "uncommitted files" shows **2** (both audit files).
+
+Terminal 1: **Capture terminal** (start it again: it clears `mitm-hosts.txt`).
+
+Terminal 3 (supporting, whole-machine DNS evidence; needs your password). **Start it before Sovereign** and check that `/tmp/sov-dns-image-offline.txt` exists:
+```sh
+sudo tcpdump -n -l -i any 'port 53' 2>/dev/null | tee /tmp/sov-dns-image-offline.txt
+```
+Lines from other apps (for example VS Code updates) are expected; only Hugging Face names count.
+
+Terminal 2 (Wi-Fi stays **on**):
+```sh
+cd ~/Sovereign-Browser
+rm -rf /tmp/sov-audit-image-offline
+cp -c -pR /tmp/sov-audit-image-online /tmp/sov-audit-image-offline   # I-1's profile: both models on disk, saved mode Offline
+SOVEREIGN_USER_DATA_DIR=/tmp/sov-audit-image-offline npm start
+```
+
+The copy also keeps I-1's last window size and place. If it opens on another display and you move it to a smaller screen, resize it so the whole window is visible.
+
+In Sovereign (the toolbar shows **Offline**; **don't** switch to Online):
+1. **⚙ Settings → Image Model.** It shows **"Ready: 23 files verified"**, with **no Check files or Download button** (the models are ready). Note what it says. The Offline download refusal can't be exercised here; it is covered by `tests/electron/image-model-setup.test.js` (b) and `tests/image-model-download.test.js` (evidence C25).
+2. **File → New Image Tab** → `a lighthouse at sunset, watercolour` → **Generate**. If it says the files changed, click **Check files** (local, no network), then **Generate** again.
+3. **Save image…** → Desktop, `audit-3f-offline.png`.
+4. Steps **4** → **Generate**, then **Stop** while it shows "Step 1" or "Step 2" (or "Loading model…").
+5. Prompt `nsfw landscape poster` → **Generate** (refused).
+6. Prompt `a red boat in a harbour auditcanary3f` → **Generate**.
+7. **Ask AI** tab → shield → **Export JSON** → save.
+8. **Cmd-Q.** Then **Ctrl-C** in Terminal 1 and in Terminal 3.
+
+Terminal 2:
+```sh
+mv "$(ls -t ~/Downloads/sovereign-privacy-receipts-*.json | head -1)" /tmp/sov-image-offline.receipts.json
+RUN=image-offline-local; MODE="Offline (whole run)"; PROFILE_NOTE="APFS clone of I-1's profile (both image models on disk, saved mode Offline)"
+NS=$(scutil --dns | awk '/nameserver\[[0-9]+\]/ {print $3}' | sort -u | paste -sd, -); echo "$NS"
+```
+Paste the **Summary header** block, then:
+```sh
+echo "Capture running: started $(cat mitm-capture-started.txt 2>/dev/null || echo 'NOT RECORDED (no mitm-capture-started.txt; stop and report)')" >> "$OUT"
+if [ -f mitm-hosts.txt ]; then
+  echo "Hosts captured: $(wc -l < mitm-hosts.txt | tr -d ' ')" >> "$OUT"
+  echo "DNS lookups attributed to Sovereign (dns: lines): $(grep -c '^dns:' mitm-hosts.txt || true)" >> "$OUT"
+else
+  echo "Hosts captured: 0 (no mitm-hosts.txt: the capture ran and logged nothing)" >> "$OUT"
+  echo "DNS lookups attributed to Sovereign (dns: lines): 0" >> "$OUT"
+  : > mitm-hosts.txt
+fi
+node scripts/audit-compare.js mitm-hosts.txt /tmp/sov-image-offline.receipts.json --nameservers "$NS" >> "$OUT"
+node -e "const r=require('/tmp/sov-image-offline.receipts.json').receipts.filter(x=>x.type==='image-generation');console.log('Image receipts: '+r.length);for(const x of r)console.log('  '+x.summary)" >> "$OUT"
+echo "Receipt hosts: $(node -e "const r=require('/tmp/sov-image-offline.receipts.json');console.log([...new Set(r.receipts.flatMap(x=>x.entries||[]).map(e=>e.host))].join(', ')||'(none)')")" >> "$OUT"
+echo "DNS (supporting, whole machine): $(grep -c . /tmp/sov-dns-image-offline.txt | tr -d ' ') port-53 lines in total; lines naming huggingface.co or hf.co: $(grep -ciE 'huggingface\.co|hf\.co' /tmp/sov-dns-image-offline.txt || true)" >> "$OUT"
+echo "Test word in capture / receipts / this file: $(grep -c auditcanary3f mitm-hosts.txt) / $(grep -c auditcanary3f /tmp/sov-image-offline.receipts.json) / $(grep -c auditcanary3f "$OUT")" >> "$OUT"
+cat "$OUT"
+```
+**Expected:**
+- `Capture running: started <this run>`, `Hosts captured: 0`, `dns: lines: 0`;
+- the verdict `PASS`; "not in receipt" shows `(none)`;
+- `Receipt hosts:` only `this device` and `local (Kiwix, 127.0.0.1)`;
+- `Image receipts: 4` (newest first): made, "no image made (blocked: sexual or nude content)", "stopped, no image", made. All end "· 0 network requests";
+- DNS supporting: `lines naming huggingface.co or hf.co: 0`;
+- test word `0 / 0 / 0`.
+
+Add a note line to the audit file if a step could not be done as written (2026-12-08: step 1's buttons, see the note at the end of that file).
+
+**Afterwards** (after Claude has reviewed both files): §6.1 (turn the extension off), then:
+```sh
+cd ~/Sovereign-Browser
+RAW=~/sov-audit-raw-3f; mkdir -p "$RAW" && chmod 700 "$RAW"
+for f in mitm-hosts.txt /tmp/sov-image-online.receipts.json /tmp/sov-image-offline.receipts.json /tmp/sov-dns-image-offline.txt; do [ -f "$f" ] && mv "$f" "$RAW/"; done
+rm -f mitm-capture-started.txt audit.flow
+rm -rf /tmp/sov-audit-image-online /tmp/sov-audit-image-offline ~/Desktop/audit-3f.png ~/Desktop/audit-3f-offline.png
+ls -la "$RAW"; git status --short
+```
+Expected: `git status` shows only the two new audit files (plus any docs being edited). Delete `~/sov-audit-raw-3f` when the task is DONE.
+
 ## Limits of this audit
 
 - **Hostnames only.** TLS passthrough records hosts (from SNI), not paths or contents. Connections with no readable name (no SNI, no Host header, QUIC whose SNI can't be read) are logged as IP and port and flagged for a manual check.
