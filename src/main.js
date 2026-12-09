@@ -1436,7 +1436,7 @@ function imageEngineMessage(status) {
 const IMAGE_MIN_AVAILABLE_BYTES = 5 * 1024 ** 3;
 const IMAGE_MIN_AVAILABLE_LOADED_BYTES = 3.5 * 1024 ** 3;
 // Free memory is rounded down, so it never reads as much as what's needed.
-const GB_TEXT = (bytes, round = Math.round) => (round(bytes / 1024 ** 3 * 10) / 10).toFixed(1);
+const GIB_TEXT = (bytes, round = Math.round) => (round(bytes / 1024 ** 3 * 10) / 10).toFixed(1);
 function availableMemoryBytes() {
   const fake = hook('SOVEREIGN_TEST_AVAILABLE_MEMORY');
   if (fake) return Promise.resolve(Number.isFinite(Number(fake)) ? Number(fake) : null);
@@ -1497,7 +1497,7 @@ async function prepareImageEngineChecks(sender, { modelLoaded = false } = {}) {
   if (Number.isFinite(available) && available < needed) {
     return {
       status: 'low-memory', idleMs: IMAGE_IDLE_UNLOAD_MS,
-      message: `There isn't enough free memory to make an image right now: about ${GB_TEXT(available, Math.floor)} GB is free and it needs about ${GB_TEXT(needed)} GB. Close some apps or browser tabs, then try again.`
+      message: `There isn't enough free memory to make an image right now: about ${GIB_TEXT(available, Math.floor)} GiB is free and it needs about ${GIB_TEXT(needed)} GiB. Close some apps or browser tabs, then try again.`
     };
   }
   const released = await releaseChatModels();
@@ -4080,6 +4080,14 @@ function setupApplicationMenu() {
 function openInternalPage(state, kind) {
   if (!state) {
     return;
+  }
+  // Settings: switch to this window's Settings tab if it has one (other windows keep their own).
+  if (kind === 'settings') {
+    const existing = [...state.tabs.values()].find(tab => tab.kind === 'settings' && !tab.view.webContents.isDestroyed());
+    if (existing) {
+      showTab(state, existing.id);
+      return;
+    }
   }
   createInternalTab(state, kind, true);
 }

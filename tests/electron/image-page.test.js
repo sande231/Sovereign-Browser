@@ -151,8 +151,8 @@ async function main() {
   await waitFor(() => pg('document.body.dataset.imageWorker === "unloaded"'), 'idle unload before memory check', IDLE_MS + 5000, 50);
   await ask.executeJavaScript('engineLoaded = true; true');
   process.env.SOVEREIGN_TEST_AVAILABLE_MEMORY = String(Math.round(2.45 * GiB));
-  assert.equal(await generate(), "There isn't enough free memory to make an image right now: about 2.4 GB is free and it needs about 5.0 GB. Close some apps or browser tabs, then try again.");
-  assert.deepEqual(await pg('window.__lines'), ['Checking model files…', "There isn't enough free memory to make an image right now: about 2.4 GB is free and it needs about 5.0 GB. Close some apps or browser tabs, then try again."]);
+  assert.equal(await generate(), "There isn't enough free memory to make an image right now: about 2.4 GiB is free and it needs about 5.0 GiB. Close some apps or browser tabs, then try again.");
+  assert.deepEqual(await pg('window.__lines'), ['Checking model files…', "There isn't enough free memory to make an image right now: about 2.4 GiB is free and it needs about 5.0 GiB. Close some apps or browser tabs, then try again."]);
   assert.equal(await pg('document.querySelector("#image-progress").classList.contains("error")'), true);
   assert.equal(await pg('document.body.dataset.imageWorker'), 'unloaded', 'no worker started');
   assert.equal(await pg('document.querySelector("#image-result").hidden'), true, 'no image');
@@ -160,9 +160,9 @@ async function main() {
   assert.equal(await ask.executeJavaScript('engineLoaded'), true, 'chat model left loaded when refused');
   // Model not loaded: 5 GiB. Just under and exactly at the threshold.
   process.env.SOVEREIGN_TEST_AVAILABLE_MEMORY = String(4 * GiB);
-  assert.equal(await generate(), "There isn't enough free memory to make an image right now: about 4.0 GB is free and it needs about 5.0 GB. Close some apps or browser tabs, then try again.");
+  assert.equal(await generate(), "There isn't enough free memory to make an image right now: about 4.0 GiB is free and it needs about 5.0 GiB. Close some apps or browser tabs, then try again.");
   process.env.SOVEREIGN_TEST_AVAILABLE_MEMORY = String(5 * GiB - 1);
-  assert.match(await generate(), /^There isn't enough free memory.*needs about 5\.0 GB/);
+  assert.match(await generate(), /^There isn't enough free memory.*needs about 5\.0 GiB/);
   assert.equal(await pg('document.body.dataset.imageWorker'), 'unloaded');
   process.env.SOVEREIGN_TEST_AVAILABLE_MEMORY = String(5 * GiB);
   assert.equal(await generate(), 'Done');
@@ -172,16 +172,16 @@ async function main() {
   process.env.SOVEREIGN_TEST_AVAILABLE_MEMORY = String(4 * GiB);
   assert.equal(await generate(), 'Done', 'loaded: 4 GiB is enough');
   process.env.SOVEREIGN_TEST_AVAILABLE_MEMORY = String(3.5 * GiB - 1);
-  assert.equal(await generate(), "There isn't enough free memory to make an image right now: about 3.4 GB is free and it needs about 3.5 GB. Close some apps or browser tabs, then try again.");
+  assert.equal(await generate(), "There isn't enough free memory to make an image right now: about 3.4 GiB is free and it needs about 3.5 GiB. Close some apps or browser tabs, then try again.");
   process.env.SOVEREIGN_TEST_AVAILABLE_MEMORY = String(Math.round(3.25 * GiB));
-  assert.equal(await generate(), "There isn't enough free memory to make an image right now: about 3.2 GB is free and it needs about 3.5 GB. Close some apps or browser tabs, then try again.");
+  assert.equal(await generate(), "There isn't enough free memory to make an image right now: about 3.2 GiB is free and it needs about 3.5 GiB. Close some apps or browser tabs, then try again.");
   assert.equal(await pg('document.body.dataset.imageWorker'), 'loaded', 'a refusal leaves the loaded model alone');
   process.env.SOVEREIGN_TEST_AVAILABLE_MEMORY = String(3.5 * GiB);
   assert.equal(await generate(), 'Done', 'loaded: exactly 3.5 GiB');
   // Once the idle unload has ended the worker, 4 GiB is refused again.
   await waitFor(() => pg('document.body.dataset.imageWorker === "unloaded"'), 'idle unload in memory check', IDLE_MS + 5000, 50);
   process.env.SOVEREIGN_TEST_AVAILABLE_MEMORY = String(4 * GiB);
-  assert.match(await generate(), /needs about 5\.0 GB/);
+  assert.match(await generate(), /needs about 5\.0 GiB/);
   // The real reading (kern.memorystatus_level) on this Mac.
   delete process.env.SOVEREIGN_TEST_AVAILABLE_MEMORY;
   assert.equal(await generate(), 'Done');
