@@ -12,6 +12,14 @@ const shortcutTitleInput = document.querySelector('#shortcut-title');
 const shortcutUrlInput = document.querySelector('#shortcut-url');
 const shortcutHelp = document.querySelector('#shortcut-help');
 const shortcutCancelButton = document.querySelector('#shortcut-cancel');
+const createImageButton = document.querySelector('#home-create-image');
+
+// Phase 3e (F10): "Create an image" opens an empty image page (no text is passed to it).
+if (window.sovereign?.imagePage?.open) {
+  createImageButton.addEventListener('click', () => { window.sovereign.imagePage.open().catch(() => {}); });
+} else {
+  createImageButton.hidden = true;
+}
 
 const SHORTCUTS_KEY = 'sovereign.shortcuts';
 const DEFAULT_SHORTCUTS = [

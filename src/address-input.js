@@ -13,7 +13,7 @@ function normalizeInternalUrl(input) {
   }
 
   const host = parsed.hostname.toLowerCase();
-  if (!['newtab', 'search', 'ask', 'downloads', 'settings', 'bookmarks'].includes(host)) {
+  if (!['newtab', 'search', 'ask', 'downloads', 'settings', 'bookmarks', 'image'].includes(host)) {
     return null;
   }
 

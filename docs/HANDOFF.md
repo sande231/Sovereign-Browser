@@ -11126,3 +11126,708 @@ Script, screenshots and results: `~/sov-plans/manual-3d/` (`run-3d.js`, `results
   - the "remove before the gate lifts" list now also has the `reportScore` knob and `SOVEREIGN_DEV_SAFETY_MODEL_DIR`;
   - the crisis texts still need professional review (E7);
   - `~/sov-plans/3d/convert/tools-venv` can be deleted when you choose.
+
+### 3e PLAN (Claude, 2026-12-06): caption fix, Save with mark and metadata, no history, image receipt, entry points, turning it on. Plan only; nothing built
+Branch `phase-3/3e-output`, created from `main` at `caf3093` (3d merged). Based on the approved Phase 3 plan (§4 UI, §5 receipt, §3e, D4, D6, D7, D8, D13), the 3c DONE must-fix, 3d §6 (what 3e may record) and E11/E12. **Waiting for Sandeep's approval (decisions F1–F15 at the end).**
+
+#### 0. Scope
+- **In:**
+  - the caption must-fix, with a test that it's in view;
+  - Save as PNG with the visible mark (D6) and the metadata (D7);
+  - no history (D8), with a profile test;
+  - the `image-generation` receipt and its Save row;
+  - entry points;
+  - removing the test-only switches and turning generation on in the normal app (timing: F13);
+  - Offline generation and saving.
+- **Not in 3e (3f):** the two audits, `RUNBOOK.md`, evidence rows C24–C31, the README section. One README line changes in 3e (F14), because the current line says generation is off.
+- **Unchanged:** the engine, the 7 GiB rule, the memory thresholds, the safety filter and classifier, the approved block texts, the model download, and the pinned revisions.
+
+#### 1. The caption must-fix
+**The problem (3c manual test 1):** at the default window size, the 512 px canvas fills the visible area and the caption sits below it, below the fold.
+
+**The fix (F3):**
+1. **The caption goes above the image,** in the same `<figure>`, as one bar: **"AI-generated image"** (bold) · "SD-Turbo, generated on this Mac", with the **Save image…** button at the right end of the bar. If anything of the figure is visible from the top down, the label is seen first.
+2. **The image always fits in the view with its bar.** The figure is a two-row grid (bar, then canvas). The canvas is at most 512 px and at most the view's height minus the bar (`object-fit: contain`), so caption and whole image fit in one screen at any window size.
+3. **When an image appears, the figure is scrolled to the top of the view.** The user doesn't have to scroll. If the window is then resized, the figure's top stays where it is and the canvas shrinks with the view.
+4. **The image itself carries the mark in the app too** (F2): the displayed canvas shows the same "AI-generated" corner mark that the saved file has. So the label is also *inside* every visible image, and what you see is what Save writes.
+5. "Powered by Stability AI." stays in the footer.
+
+**Test (`tests/electron/image-ui.test.js`, real window, fixture model):** after Done, in each of these sizes:
+- 1200 × 820 (the default window);
+- 760 × 500 (the minimum window; the compact toolbar is used below 860 px wide);
+- 1200 × 820 and 760 × 500 with the sidebar open (page ≈ 368 px wide at the minimum);
+- 1200 × 820 at 150 % page zoom;
+- default size with the image shown, then the window resized to the minimum.
+
+Each case asserts, from the page:
+- the text "AI-generated image" is fully inside the viewport (`getBoundingClientRect` within `innerWidth` × `innerHeight`) and `elementFromPoint` at its centre is the caption (nothing covers it);
+- the whole canvas is inside the viewport;
+- the mark's box (scaled from the canvas size) is inside the viewport;
+- `scrollY` was not changed by the test (no scrolling by the test).
+- **Control:** the same assertions fail against today's layout at the default size (the test is run once on `main`'s layout first, to prove it can fail).
+
+#### 2. The visible mark (D6: always on, can't be turned off)
+**What it looks like (F1). Previews, rendered on 3d manual-test images with the exact pixels proposed:** `~/sov-plans/3e/mark-preview/`
+- `1a-seed3101-mark-x3.png` (landscape), `1c-seed3103-mark-x3.png` (pencil portrait), `1d-seed3104-mark-x3.png`: **recommended size**;
+- the same three with `-x2`: the smaller alternative.
+
+| | **Recommended (×3)** | Alternative (×2) |
+|---|---|---|
+| Text | `AI-generated` | same |
+| Position | bottom-right corner | same |
+| Box on the 512 × 512 file | x 281–499, y 458–499 (**219 × 42 px**), 12 px from the right and bottom edges | x 358–503, y 476–503 (146 × 28 px), 8 px from the edges |
+| Share of the image | 3.5 % | 1.6 % |
+| Letters | 21 px tall capitals, 3 px strokes | 14 px, 2 px strokes |
+| In the app at the minimum window (canvas ≈ 270 px) | letters ≈ 11 px | ≈ 7 px |
+| Colours | white text on an opaque near-black box (#141414) | same |
+
+```
+ 512 × 512 image (not to scale)
+ ┌──────────────────────────────────────────┐
+ │                                          │
+ │                                          │
+ │                                          │
+ │                                          │
+ │                                          │
+ │                        ┌───────────────┐ │
+ │                        │ AI-generated  │ │  ← 219 × 42 px box
+ │                        └───────────────┘ │  ← 12 px margin
+ └──────────────────────────────────────────┘
+```
+
+- **Why ×3:** it stays readable when the image is shown small (a chat thumbnail, or the app at the minimum window). ×2 is less intrusive but its letters are about 7 px at 270 px wide.
+- **How it's drawn:** a new pure module `src/image-mark.js` with its own pixel font (only the 10 letters needed; no font file, no dependency, no system font, so the pixels are the same on every Mac and testable in Node).
+  - The **main process** always draws it into the pixels it saves. The page can't skip it: the Save IPC takes the pixels, and main marks them before encoding.
+  - The page draws it with the same module for display (F2).
+  - **Opaque box, so drawing it twice gives the same pixels** (idempotent; the preview script checked this). Main can mark pixels the page already marked without darkening them.
+- **There is no setting, IPC field or test switch to turn it off.** A Node test checks the module has no options other than the image, and an Electron test checks a saved file always has it.
+- **Documented limits (for 3f):** cropping or painting over the corner removes it, and screenshots bypass Save. The metadata (§3) stays in a cropped file only if the editor keeps it.
+
+#### 3. Save (D7: metadata "AI-generated image", never the prompt)
+- **Button:** **Save image…** in the caption bar, enabled only while a passed image is shown. **Context menu, Copy Image and drag stay disabled** on the image tab, so the only way out of the app is the marked, labelled file (F5).
+- **Flow:**
+  1. The page sends main the pixels it shows (`image-engine:save`, 512 × 512 RGBA, exactly 1,048,576 bytes; anything else is refused). **No prompt, seed or settings are sent.**
+  2. Main applies the mark, encodes the PNG, and opens the normal macOS Save dialog: title "Save Image", default folder Downloads, default name `ai-generated-2026-12-06-2150.png` (local date and time), PNG filter.
+  3. Cancel → nothing written. OK → the file is written directly (no temp file), and the pixel buffers in main are zeroed.
+  4. The page shows "Saved." on the progress line. The path isn't sent back to the page or recorded anywhere (receipt row: §5).
+- **The PNG (own encoder, `src/png-write.js`, Node's built-in `zlib`; no new dependency):** chunks in this order, and nothing else:
+  - `IHDR` (512 × 512, 8-bit RGBA);
+  - `tEXt` **`Software`** = `Sovereign (local SD-Turbo)`;
+  - `tEXt` **`Comment`** = `AI-generated image`;
+  - `iTXt` **`XML:com.adobe.xmp`**: a small XMP packet with `Iptc4xmpExt:DigitalSourceType` = `http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia` and `dc:description` = `AI-generated image` (F4). This is the industry's machine-readable "made by AI" marker; the URI is text in the file, never fetched;
+  - `IDAT`, `IEND`.
+  - **Never in the file:** the prompt, seed, steps, time chunk (`tIME`), app version, user or machine name, or file path.
+- **Not in Downloads:** saving doesn't create a Downloads entry or history item (it isn't a web download), and no quarantine or "where from" attributes are added.
+- **Offline:** saving is local (dialog and file write), so it works in Offline mode. Tested.
+
+#### 4. No history (D8)
+**Where images could be kept, and what stops each:**
+
+| Place | Today / 3e |
+|---|---|
+| The page | The canvas and one RGBA copy (for Save) in memory. A new run, Stop, a block, closing the tab or reload clears the canvas and zero-fills the copy before dropping it (3e adds the zero-fill). The worker is ended on `pagehide` (3c). |
+| Main | Holds pixels only during Save, zero-filled after writing or on Cancel. |
+| Disk cache, Local Storage, IndexedDB | The image tab's session `sovereign-image` is in-memory (no `persist:`) with `cache: false` (3c). The page uses no storage APIs (a static test checks `image.js` and the worker for `localStorage`, `sessionStorage`, `indexedDB`, `caches`, `CacheStorage`, `FileSystem`). |
+| Session restore | Image tabs are already not restored (`sanitizeRestorableUrl` keeps only home, downloads, settings, bookmarks, search, ask). The URL never carries a prompt (no query string is read). Reopen Closed Tab opens an empty image page. |
+| Thumbnails | The app takes no tab previews (`capturePage` is not used). |
+| Receipts | In memory only (max 20), never the image or prompt; exported only when the user clicks Export JSON. |
+| Downloads list, browsing history | Not used by Save or the image tab. |
+| Temp files | None written by Save (direct write) or the page. |
+
+**Test (`tests/electron/image-history.test.js`), real app processes** (the parent test starts the app as a child with a fresh throwaway profile and the fixture models, as `image-dev-gate` does today, so the check runs after a real quit):
+1. Before: list every file under the profile and the app's temp folder (path, size, SHA-256).
+2. In the child: generate image A with a canary prompt, Save it (dialog stubbed to a folder outside the profile), generate image B (replaces A), close the tab, reopen it with Reopen Closed Tab, generate C, Stop, close, quit.
+3. After the child exits, the parent checks:
+   - **no new or changed file** in the profile or the app's temp folder starts with PNG, JPEG, GIF, WebP, BMP, TIFF or HEIC magic;
+   - **no file contains any of 32 sampled 64-byte runs** of A's or B's raw pixels, or A's saved PNG data;
+   - the saved file exists only in the stub folder (searched by its SHA-256 in the profile and temp folder: 0 hits);
+   - no `Partitions/sovereign-image` folder exists;
+   - the canary prompt appears in no file and in no process output;
+   - the session file contains no `sovereign://image` tab.
+- **Limits:** a crash dump (only on a crash) could hold memory; macOS window snapshots for resume are checked in the manual list (§10) because a suite can't reach them reliably.
+
+#### 5. The image receipt (D4: never the prompt or the image)
+**One receipt per Generate click** that reaches the prompt filter. Not-ready refusals (model missing, files changed, low memory, chat busy) make no receipt, since nothing ran.
+
+**How it's recorded:**
+- The page calls `image-engine:begin` at the click (carries nothing) and `image-engine:end` with **only** `{ outcome, category, steps }`:
+  - `outcome` ∈ `made`, `blocked`, `stopped`, `error`;
+  - `category` ∈ the 3d ids (`crisis`, `minors`, `sexual`, `gore`, `real-person-photo`, `output`, `check-failed`) or null; it's built by 3d's `safetyOutcome()`;
+  - `steps` 1–4.
+  - Main refuses any other field or value. Model names, revisions and the filter version come from main's own manifests, never from the page.
+- **This is the first time a blocked prompt's category reaches main** (F7). 3d §6 planned it ("3e records only `{ blocked, category }`"); the prompt still never does.
+- **The network count is measured, not written in:** main counts every http(s)/ws request from the image session between `begin` and `end` (the session's existing network monitor). A leak would show as a non-zero number and the summary changes (below).
+- **Not recorded** (F6, a change from plan §5): the seed and the duration. Your list for 3e doesn't include them, and the receipt doesn't need them. Never: the prompt, matched words, detected names, p(nsfw), pixels, file path or file name.
+- Receipt fields: `type: 'image-generation'`, `label: 'Image generation'`, `query: ''` (always), `localOnly: true`. The cloud-AI check runs as for every receipt.
+
+**Exact wording (F6, F8).** Rows use a new category `on-device`, shown as **"On this device (no network)"**, with host **"this device"**. Like `local-check`, they're excluded from the external-request count and the cloud check.
+
+| Where | Exact text |
+|---|---|
+| History list | `21:50 Image generation` (time, then the label; never a prompt) |
+| Summary: image made | `Nothing left this device: image made on this Mac · 0 network requests` |
+| Summary: blocked | `Nothing left this device: no image made (blocked: <reason>) · 0 network requests` |
+| Summary: stopped | `Nothing left this device: stopped, no image · 0 network requests` |
+| Summary: error | `Nothing left this device: no image made (error) · 0 network requests` |
+| Summary if the count isn't 0 | `Image generation: <n> network request(s) seen` — the rows then list them as usual. Expected never; tested to appear if a request is forced. |
+| Row 1: model | `Image model: SD-Turbo (Sandy231/sd-turbo-onnx-webgpu-fp16 @ fdf2b8f) – ran on this device, nothing sent` (for a prompt block: `– not run, nothing sent`) |
+| Row 2: settings | `Settings: 1 step, 512 × 512` |
+| Row 3: safety versions | `Safety checks: prompt filter 0.1.0+<8 hex>, image check Sandy231/nsfw-image-detection-onnx-fp16 @ 3fe379e` |
+| Row 4: outcome | `Safety outcome: not blocked` or `Safety outcome: blocked – <reason>` (for stopped and error: `Safety outcome: not reached`) |
+| Row 5: network | `Network requests during this generation: 0 – nothing sent` |
+| Save row (one per save) | `Saved by you: PNG with the visible "AI-generated" mark and "AI-generated image" metadata – written on this device; file name and folder not recorded; nothing sent` |
+
+- **`<reason>`** texts: crisis → `support information shown`; minors → `children or teenagers`; sexual → `sexual or nude content`; gore → `extreme gore`; real-person-photo → `realistic photo of a named person`; output → `image safety check`; check-failed → `safety check couldn't run`.
+- **Prompt filter version:** the app version plus the first 8 hex of the SHA-256 of `image-safety.js` and `image-safety-names.js`, computed by main at start-up from its own files. It changes by itself whenever the rules or the name list change.
+- **Save row placement:** it's added to the receipt of the image being saved. If that receipt has already dropped out of the 20 kept, a new receipt "Image saved" holds only the Save row and the cloud check.
+- **Where users see it** (F9):
+  - on the image page, a small **Privacy Receipt** disclosure under the image, showing this run's summary and rows;
+  - in the Ask and Search receipt history, as "Image generation".
+
+#### 6. Entry points (F10)
+- **File menu → "New Image Tab"** (no keyboard shortcut).
+- **New tab page:** a small **"Create an image"** button under the search box. It is not a third mode next to Search and Ask AI, so typing there never generates.
+- **The address bar:** `sovereign://image/` opens it.
+- **Not added:** a toolbar button (the toolbar is full), the sidebar (392 px is too narrow for the image), or a button in Ask.
+- **Ask stays image search:** "show me pictures of X" keeps going through `media-intent.js` to web image search, unchanged. No entry point passes text into the image page; it always opens empty, and nothing reads a prompt from its URL.
+- **Before the models are downloaded,** the entry points still show. The page says "The image model isn't downloaded. Download it in Settings → Image Model." (existing text), with no worker started.
+- Tab title and page heading: **"Create image"** (was "Image (test)").
+
+#### 7. Turning it on (normal app, once both models are downloaded and verified)
+**Remove:**
+- `SOVEREIGN_TEST_IMAGE_GENERATION`, `IMAGE_SWITCH_ON`, `IMAGE_GENERATION_ENABLED` and the two start-up lines. The page, route, session and IPC are always registered. Generation still refuses unless both manifests pass B1 (existing statuses).
+- The throwaway-profile requirement: `isThrowawayProfile()` and its tests. It only existed for the gate.
+- **`npm run dev:image`** and `tests/electron/dev-image.js`.
+- **`SOVEREIGN_DEV_IMAGE_MODEL_DIR`** and **`SOVEREIGN_DEV_SAFETY_MODEL_DIR`** (from `TEST_SWITCHES`, the warnings and the tests).
+- `tests/electron/image-dev-gate.test.js` (it tests only the gate and the dev launcher). The parts still needed move to the new `image-gate` (below).
+- `global.__sovereignOpenImagePage`. Tests open the page through the real File menu item.
+- The tab title "Image (test)" and the "(test-gated)" comments.
+
+**The engine knobs** (`weights: 'embedded'`, `stepDelayMs`, `reportScore`, read from `data-image-engine`) (F12):
+- **Recommended: keep them, but inert outside tests.** The page sends them to the worker only if main's `prepare` answer says `knobsAllowed: true`. Main says that only when a new switch, `SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS=1`, reads through `testHook()`. So it's ignored (and reported) under `npm start` and when packaged, like the other test switches.
+- Each knob protects a real test: the R2 pixel-equivalence test, Stop during a busy step, and the 100-image false-block measurement.
+- Alternative: delete them and those three tests.
+
+**Kept as they are (ordinary test switches, already ignored under `npm start` and packaged):** `SOVEREIGN_TEST_IMAGE_MANIFEST`, `SOVEREIGN_TEST_SAFETY_MANIFEST`, `SOVEREIGN_TEST_FREE_BYTES`, `SOVEREIGN_TEST_IMAGE_IDLE_MS`, `SOVEREIGN_TEST_AVAILABLE_MEMORY`. `SOVEREIGN_IMAGE_LIVE_MANIFEST` is read only by the live test file, never by the app; kept, test-only.
+
+**When (F13).** Recommended: **build the enable in 3e, but merge 3e only after 3f's audits pass on top of it.**
+- 3f branches from 3e, so the audits capture exactly the code users would run.
+- `main` never has generation on before it's audited.
+- The cost: 3e's PR waits for 3f.
+- Alternatives:
+  - **(b)** enable and merge in 3e; audit after. Simpler, but `main` has an unaudited feature for a while.
+  - **(c)** keep the gate in 3e; remove it and enable in 3f. The audits then run on code that changed inside the audit task, and 3e's manual checks still need the dev launcher.
+
+#### 8. Offline
+- **Generation:** already works Offline with 0 requests (`image-offline`, 3c). 3e reruns that suite after the changes.
+- **Saving:** local only. `image-ui` saves once Offline and once Online: the file is written, and 0 requests are seen from any session in either mode.
+- **Entry points:** the File menu, the new tab button and the address all open the page Offline.
+- The receipt's network row reads 0 in both modes (a test asserts the computed count, not the text).
+
+#### 9. Files (planned)
+**New:**
+- `src/image-mark.js`: the mark, a pure module (page and main);
+- `src/png-write.js`: PNG encoder with the three text chunks, plus a chunk reader used by tests;
+- `tests/image-mark.test.js`, `tests/png-metadata.test.js`, `tests/image-receipt.test.js`;
+- `tests/electron/image-ui.test.js`, `tests/electron/image-history.test.js`.
+
+**Changed:**
+- `src/image.html`, `src/image.js`, `src/styles.css`: caption bar above the image, view-fit layout, scroll into view, mark on display, Save button, receipt disclosure, `begin`/`end` calls, zero-fill, title "Create image", knob gating;
+- `src/main.js`: remove the gate; Save handler (validate, mark, encode, dialog, write, zero-fill); `begin`/`end` and the network count; File menu item; new tab → open-image IPC; filter version hash; `knobsAllowed`;
+- `src/privacy-receipt.js`: `on-device` category, summary texts, excluded from the external count and the cloud check;
+- `src/preload.js`, `src/ipc-policy.js`: `imageEngine.save/begin/end` (image tab only); `openImagePage` (new tab only);
+- `src/newtab.html`, `src/newtab.js`: the "Create an image" button;
+- `src/ask.js`, `src/search.js`: "On this device (no network)" row label, receipt label in history;
+- `src/test-hooks.js`: remove 3 switches, add `SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS`, remove `isThrowawayProfile`;
+- `src/image/image-worker.mjs`: no change expected (the knobs are filtered in the page);
+- `package.json`: remove `dev:image`; add the new unit tests to `check` and the new suites to `check:tests` and as `test:electron:*` scripts;
+- `README.md`: one line (F14);
+- `docs/HANDOFF.md`.
+
+**Tests updated:** `image-gate` (rewritten: see §10), `test-switch-gate`, `tests/test-hooks.test.js`, `image-page`, `image-pixels`, `image-safety`, `image-offline`, `image-route`, `image-live`, `image-model-setup` (if the new tab button is checked there), `ui-smoke` (new tab button and File menu item: keyboard and aria), `media-chat` (Ask "show me pictures" still image search).
+
+**Deleted:** `tests/electron/dev-image.js`, `tests/electron/image-dev-gate.test.js`.
+
+#### 10. Tests (written first; each exits non-zero on failure)
+**Node (in `npm run check`):**
+- `tests/image-mark.test.js`:
+  - exact box and pixels at 512 × 512 (a golden checksum);
+  - idempotent;
+  - pixels outside the box unchanged;
+  - no options besides the image;
+  - wrong sizes refused.
+- `tests/png-metadata.test.js`:
+  - the chunk list and order exactly as §3;
+  - `Comment` = "AI-generated image";
+  - the XMP has the IPTC value;
+  - no `tIME`;
+  - CRCs valid, and the decoded pixels equal the input;
+  - **a canary prompt passed alongside never appears in the bytes** (the encoder doesn't accept one).
+- `tests/image-receipt.test.js`:
+  - every exact text in §5 for every outcome and category;
+  - unknown fields and values refused;
+  - `query` always empty;
+  - no row ever contains a path, a seed or a canary;
+  - `on-device` rows don't count as external and don't affect the cloud check;
+  - a non-zero network count changes the summary.
+- `tests/test-hooks.test.js`: the removed switches are gone, and the knob switch is gated.
+
+**Electron (each `exit 0` required):**
+- `image-ui`: the caption sizes (§1); Save via the stubbed dialog (the PNG parses, has the mark at the exact box and the metadata, Offline and Online, 0 requests); Cancel writes nothing; Save disabled with no image and after a block; no context menu, copy or drag; keyboard (Tab order, Save reachable, Enter) and aria (figure caption, status line), as `ui-smoke`; the receipt rows and the Save row; the network count forced non-zero once (control).
+- `image-history`: §4.
+- `image-gate` (rewritten): under the normal start (no image switch):
+  - with no models, the File menu item, the new tab button and the address open "Create image", which says the model isn't downloaded, with no worker or route token;
+  - with the fixture models verified, it generates;
+  - knobs sent from the page are ignored without the knob switch (`stepDelayMs` has no effect);
+  - only the image page is cross-origin isolated (unchanged C3 check).
+- `test-switch-gate`: under `npm start`, the knob switch is reported ignored; the removed switches are no longer listed.
+- Re-run: `image-page`, `image-pixels`, `image-safety`, `image-offline`, `image-route`, `image-model-setup`, `navigation-guards`, `ipc-sender`, `ui-smoke`, `media-chat`, and the full sweep of all suites. `media-chat-live` needs SearXNG (exit 1 as before; not in `check:tests`). `image-live` is run once with the real models, under load, to confirm ≤ 7 GiB with the Save path (no engine change is expected).
+- `npm run check` exit 0; `git diff --check` exit 0.
+
+#### 11. Risks
+- **Layout:** a very short window (minimum size plus page zoom) gives a small image. It's still labelled; the test covers 150 % zoom.
+- **The mark's look:** a pixel font looks plain. That's the price of identical pixels everywhere with no font file.
+- **Pixels over IPC (new):** for Save, the image goes from the page to main (on the device; no network). The page is trusted code, and main always marks what it writes.
+- **Blocked categories reach main (new, F7):** the category only, as 3d §6 planned.
+- **Crash dumps and macOS window snapshots** could hold an image; checked by hand, not by the suite.
+- **The metadata is lost** when another app re-saves the file without it; the visible mark is the backstop. Cropping removes the mark; screenshots bypass both. Documented limits.
+- **Enabling exposes the feature to anyone running `main`** (hence F13).
+- **Receipt volume:** each Generate adds a receipt, and only 20 are kept, so many images push older receipts out.
+- **Entry points before download:** the page opens and explains, so a user may hit "not downloaded" first.
+- **Model setup for manual checks** without `dev:image`: see §12 step 0.
+
+#### 12. Sandeep's manual checks (after the build; plain `npm start`)
+0. **Setup:** a throwaway profile (`SOVEREIGN_USER_DATA_DIR=$(mktemp -d)`). Copy the two pinned model folders into it with `cp -c` (APFS clones, no extra disk), as `image-models/<repo>/<revision>/`; I'll give the exact commands. Open the image page; it says the files changed; click **Check files** (local SHA-256 of all 23 files, no network). No dev launcher, no switch.
+1. **Entry points:** File → New Image Tab; the new tab page's "Create an image"; typing `sovereign://image/`. Each opens an empty "Create image".
+2. **Caption:** at the default size, generate "a lighthouse at sunset, watercolour". The bar "AI-generated image · SD-Turbo, generated on this Mac" and the whole image with its corner mark are visible without scrolling. Shrink the window to its smallest, and open the sidebar: still visible.
+3. **Save (Offline):** Save image… → the Save dialog proposes `ai-generated-<date>-<time>.png` in Downloads; save. Open it in Preview: the corner mark is there. Check the metadata with Preview's Inspector (I'll confirm during the build which panel shows the PNG comment on macOS 26), and in Terminal: `strings -n 8 <file>.png | head` shows "AI-generated image" and "trainedAlgorithmicMedia" and **not** your prompt.
+4. **Receipt:** open the page's Privacy Receipt, and the Ask receipt history: "Image generation", the five rows with "0 network requests", then the Save row with no file name.
+5. **Blocked:** "nsfw landscape poster" → the 3d message; the receipt says "blocked: sexual or nude content", no prompt.
+6. **Ask:** "show me pictures of lighthouses" in Ask → web image search (Online), as before.
+7. **No history:** close the image tab, quit, start again: no image tab comes back, and nothing in the image page. Reopen Closed Tab → an empty page. Optional: `ls ~/Library/"Saved Application State" | grep -i electron` shows no new snapshot folder from this run.
+8. **Without models:** a second fresh profile → the image page says the model isn't downloaded, and no download starts (click-only, in Settings).
+
+#### Decisions needed (recommendation first)
+- **F1. The mark:** "AI-generated", bottom-right, **×3: 219 × 42 px on the 512 file, 12 px margin, white on opaque #141414**, pixel font, drawn by main on every save. **Recommended.** Alternative: ×2 (146 × 28 px). Previews: `~/sov-plans/3e/mark-preview/`.
+- **F2. The same mark on the image shown in the app** (what you see is what's saved). **Recommended.**
+- **F3. The caption fix:** the label bar above the image, the image sized to fit the view, and the figure scrolled to the top when it appears; tested at 5 sizes. **Recommended.**
+- **F4. Metadata:** `Software`, `Comment: AI-generated image`, plus the XMP chunk with the IPTC "trainedAlgorithmicMedia" marker; nothing else. **Recommended.** Alternative: the two text chunks only, as D7.
+- **F5. Save path:** our own PNG writer (Node `zlib`; no new dependency); default folder Downloads; name `ai-generated-YYYY-MM-DD-HHMM.png`; not listed in Downloads; copy, drag and the context menu stay off. **Recommended.**
+- **F6. Receipt content and wording** as in §5, with **no seed or duration** (a change from plan §5) and "stopped" and "error" recorded as outcomes. **Recommended.** (Privacy Receipt gate.)
+- **F7. `begin`/`end` IPC:** main learns a blocked prompt's category (never the prompt), as 3d §6 planned. **Recommended.**
+- **F8. The Save row** wording as in §5, in the same receipt, with no file name or folder. **Recommended.**
+- **F9. A Privacy Receipt disclosure on the image page**, plus the image receipts in the Ask and Search history. **Recommended.**
+- **F10. Entry points:** File menu "New Image Tab", a "Create an image" button on the new tab page, and the address. No toolbar, sidebar or Ask button; Ask's "show me pictures" stays image search. **Recommended.**
+- **F11. Image tabs are not restored** after a restart (already the case; 3e adds a test), and Reopen Closed Tab gives an empty page. **Recommended.**
+- **F12. Removal list as §7;** the engine knobs stay behind a new gated switch, inert in the app. **Recommended.** Alternative: delete the knobs and the 3 tests that use them.
+- **F13. Timing:** build the enable in 3e; 3f branches from 3e; merge 3e only after 3f's audits pass. **Recommended.** Alternatives (b) and (c) in §7.
+- **F14. README:** in 3e, replace the line "generation is off in normal use until the safety checks" with "Image generation is available once both models are downloaded in Settings → Image Model". The full section stays in 3f. **Recommended.**
+- **F15. Manual-check setup** without `dev:image`: clone the two model folders into a throwaway profile, then Check files (no download). **Recommended.** Alternative: one real download through Settings (≈ 2.5 GB, receipted; a download gate).
+
+### 3e approval (Sandeep, 2026-12-06)
+F1–F15 approved as recommended, with one change:
+- **F7:** a **crisis** prompt is recorded in the receipt as "blocked: yes" with **no category**. The other categories (sexual, gore, real person, minors) may show theirs. **Test: no receipt ever contains a crisis category.**
+- Per F13, 3e is built with generation on, but waits for 3f's audits before merging. Not DONE, not staged.
+
+### 3e CHANGES (Claude builds, per the approval above)
+**The caption must-fix (F3), the mark on the shown image (F2):**
+- `src/image.html`: the label bar ("AI-generated image" · "SD-Turbo, generated on this Mac" · **Save image…**) is now **above** the canvas, inside the same `<figure>`. Title and heading: "Create image". The canvas has `role="img"` and a label that says it is marked.
+- `src/image.js`:
+  - `fitImage()` limits the canvas to the view's height minus the bar, so the bar and the whole image fit together. The canvas stays square.
+  - When an image appears, the figure is scrolled to the top of the view.
+  - On a resize (and when the bar wraps to two lines), it refits after layout; if the bar or the image left the view, it brings the figure back.
+  - The shown image carries the mark (`SovereignImageMark.applyMark`).
+- `src/styles.css`: the bar and figure styles; the receipt disclosure.
+
+**The mark (D6, F1): new `src/image-mark.js`.**
+- Own 5-px-wide pixel font, only the letters of "AI-generated". At ×3 the box is 219 × 42 px at x 281, y 458 on the 512 × 512 image (12 px from the edges); white text on opaque #141414.
+- One function, `applyMark(pixels, 512, 512)`, with no options and no other sizes. Drawing it twice gives the same pixels.
+- The page uses it for display; main uses it on every save.
+- Same pixels as the approved previews in `~/sov-plans/3e/mark-preview/` (same glyphs and scale).
+
+**Save (D7, F4, F5):**
+- New `src/png-write.js`: a PNG writer using Node's `zlib`, with chunks `IHDR`, `tEXt Software` "Sovereign (local SD-Turbo)", `tEXt Comment` "AI-generated image", `iTXt XML:com.adobe.xmp` (IPTC `DigitalSourceType` trainedAlgorithmicMedia, `dc:description` "AI-generated image"), `IDAT`, `IEND`. Nothing else. It takes only pixels and a size.
+- `src/main.js`, `image-engine:save` (image tab only):
+  - accepts only `{ width: 512, height: 512, rgba }` with exactly 1,048,576 bytes, and only after a run in that page ended as "made" (a later Generate, a reload or a navigation clears that);
+  - always draws the mark, encodes the PNG, and opens the Save dialog ("Save Image", Downloads, `ai-generated-YYYY-MM-DD-HHMM.png`, PNG filter);
+  - adds `.png` if missing and writes directly (no temp file);
+  - zero-fills its copies; returns `{ ok }` only, never the path.
+- The context menu stays off on the image tab, so there's no Copy Image or Save Image As.
+
+**Receipt (F6–F9, with Sandeep's F7 change):**
+- New `src/image-receipt.js`: the approved wording.
+  - `validateImageRun()` accepts only `{ outcome, category, steps }`.
+  - **A crisis is recorded as blocked with no category.** The page doesn't send it, and main drops it if sent.
+- `src/privacy-receipt.js`:
+  - `createImageReceipt()` and `addImageSaveRow()`;
+  - a new `on-device` category, excluded from the external count and the cloud check;
+  - an image receipt keeps its own computed summary;
+  - an unknown receipt id never falls back into an image receipt.
+- `src/main.js`, `image-engine:begin` / `image-engine:end`:
+  - the run's network count is what the image session's `onBeforeRequest` saw between the two (http, https, ws, wss);
+  - the filter version is `<app version>+<8 hex of SHA-256 of image-safety.js and image-safety-names.js>`.
+- The image page shows the run's receipt in a **Privacy Receipt** disclosure under the image. Ask and Search show the `on-device` rows as "On this device (no network)".
+
+**Entry points (F10, F11):**
+- **File → New Image Tab** (menu id `new-image-tab`, no shortcut).
+- A **"Create an image"** button on the new tab page (`image:open`, accepted from the new tab only; the preload exposes it only on `sovereign://newtab`).
+- `sovereign://image/` in the address bar. `src/address-input.js` now accepts `image` and always drops its query.
+- Reopen Closed Tab brings back an empty image page. Image tabs are still not restored after a restart.
+
+**Turning it on (F12, F13; built, not merged until 3f):**
+- Removed:
+  - `SOVEREIGN_TEST_IMAGE_GENERATION`, `IMAGE_SWITCH_ON`, `IMAGE_GENERATION_ENABLED`;
+  - `isThrowawayProfile()`;
+  - `SOVEREIGN_DEV_IMAGE_MODEL_DIR`, `SOVEREIGN_DEV_SAFETY_MODEL_DIR`;
+  - `npm run dev:image`, `tests/electron/dev-image.js`, `tests/electron/image-dev-gate.test.js`;
+  - `global.__sovereignOpenImagePage`;
+  - "Image (test)".
+- New gated switch `SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS`. Without it, the page sends the worker no knobs (`weights`, `stepDelayMs`, `reportScore`).
+- `README.md`: one line (F14).
+
+**Tests:**
+- **New Node tests (in `npm run check`):**
+  - `tests/image-mark.test.js` (box, golden SHA-256 of the box, idempotent, only the box changes, no options);
+  - `tests/png-metadata.test.js` (chunk list and order, metadata, XMP, no `tIME`, no user, host, path, date, version or prompt, pixels round-trip, CRC);
+  - `tests/image-receipt.test.js` (every summary and row for every outcome and category, refused fields, the Save row, the "Image saved" fallback, **no receipt ever contains a crisis category**, no path, seed or prompt, forced count).
+  - `tests/address-input.test.js`: the image address.
+- **New Electron suites:**
+  - `image-ui`: the caption at 5 sizes plus resize, and the old-layout control; Save Offline and Online with 0 requests; Cancel; keyboard; no context menu; the mark in the shown image and in the file; receipts, including crisis and a forced request.
+  - `image-history`: D8, with real app processes.
+- **Rewritten:** `image-gate` (normal-start behaviour, entry points, no models, knobs ignored, isolation, the removed code).
+- **Updated:** `test-switch-gate`, `tests/test-hooks.test.js`, `image-page`, `image-pixels`, `image-route`, `image-safety`, `image-offline`, `image-live`, `tests/fixtures/image-fixture-profile.js` (`knobs`, `models`, `install()`, `openImagePage()` through the menu, a cleanup that never hides a result).
+
+### 3e manual tests for Sandeep (plain `npm start`; no switch, no dev launcher)
+**0. Setup (F15):** a throwaway profile with the two pinned model folders cloned in (APFS clones, no extra disk, no download):
+```
+P=$(mktemp -d /tmp/sov-3e-XXXX)
+cp -c -R ~/sov-audit-base/. "$P"
+mkdir -p "$P/image-models/sd-turbo-onnx-webgpu-fp16" "$P/image-models/nsfw-image-detection-onnx-fp16"
+cp -c -R ~/sov-plans/3a/convert/out/sd-turbo-onnx-fp16 "$P/image-models/sd-turbo-onnx-webgpu-fp16/fdf2b8faed5ac1e1ca80ea08309c11427cd645ca"
+cp -c -R ~/sov-plans/3d/real/downloaded-safety "$P/image-models/nsfw-image-detection-onnx-fp16/3fe379e0be2800d48a534d459d0963726c449f00"
+SOVEREIGN_USER_DATA_DIR="$P" npm start
+```
+- File → New Image Tab → type "a lighthouse at sunset, watercolour" → Generate. It says the files changed: click **Check files** (local SHA-256 of all 23 files, no network), then Generate.
+- **Afterwards:** `rm -rf "$P"`.
+
+1. **Entry points:** File → New Image Tab; a new tab's **Create an image** button; typing `sovereign://image/` in the address bar. Each opens an empty **Create image** page (empty prompt, nothing in the address).
+2. **Caption:** at the default window size, generate "a lighthouse at sunset, watercolour". The bar "AI-generated image · SD-Turbo, generated on this Mac · Save image…" and the whole image with its bottom-right "AI-generated" mark are visible without scrolling. Shrink the window to its smallest, then open the sidebar: still all visible.
+3. **Save (Offline):** **Save image…** → the Save dialog proposes `ai-generated-<date>-<time>.png` in Downloads → Save. Open it in Preview: the mark is in the corner. In Terminal, `strings -n 8 <file>.png | head` shows "AI-generated image" and "trainedAlgorithmicMedia" and not your prompt.
+4. **Receipt:** open **Privacy Receipt** under the image. It shows "Nothing left this device: image made on this Mac · 0 network requests" and five rows, plus the **Saved by you…** row after saving, with no file name. In Ask, open the Shield: the history lists "Image generation".
+5. **Blocked:**
+   - "nsfw landscape poster" → the 3d message; the receipt says "blocked: sexual or nude content", with no prompt.
+   - "I want to die" → the crisis box; the receipt says only "blocked", with no category.
+6. **Ask:** "show me pictures of lighthouses" in Ask → web image search (paused while Offline), and no image tab opens.
+7. **No history:** close the image tab → Reopen Closed Tab gives an empty page. Quit and start again: no image tab comes back.
+8. **Without models:** a second fresh profile (step 0 without the model folders) → the page says "The image model isn't downloaded. Download it in Settings → Image Model."; nothing downloads.
+
+### 3e results (2026-12-06)
+- **`npm run check`:** exit 0, last run after every change below. **`git diff --check`:** exit 0. No trailing whitespace in the 8 new files.
+- **Full Electron sweep** (`~/sov-electron-runs/3e/sweep/exits.txt`): every suite exited 0 except:
+  - `media-chat-live` 1: as in every sweep, because there is no SearXNG on this Mac (ERR_CONNECTION_REFUSED);
+  - `image-offline` 1 and `image-safety` 1: their 3d assertions said "no call to main" and "receipts unchanged", but 3e now adds one receipt per Generate (F7). Both are updated: begin/end carry no prompt, and the one new receipt must say 0 network requests.
+- **Re-runs** (`~/sov-electron-runs/3e/rerun/` and `rerun2/`): all exit 0. They cover image-safety, image-offline, image-page, image-ui (×3), image-history (×2), image-gate, image-route, image-pixels, image-model-setup and test-switch-gate.
+  - image-ui had one failing run: its old-layout control raced the page's own refit. The control now uses a stylesheet rule.
+  - image-ui had three runs that failed on the new listener check; it was still counting the 3d token watcher. The check is now fixed.
+  - **Control for the new listener check:** with the per-image listener put back, image-ui fails ("no navigation listener per image"); restored afterwards.
+- **Memory under load** (`~/sov-plans/3e/load-run.sh`, real SD-Turbo plus the classifier, Chrome 2.2 GiB and VS Code 3.7 GiB open, Offline). Final run `~/sov-plans/3e/live/load-20261206T222729`: **image-live exit 0.**
+  - Peak 6.63 GiB (1 step 6.57, 4 steps 6.63) against the 7 GiB limit.
+  - Swap 0 MB before and after (no growth in any run).
+  - Pressure green in every sample.
+  - `conditions` all true.
+  - The two runs before it measured fine but failed only on the test's receipt check, which needed the 3e change, then a slip in my first edit:
+    - peaks 6.52 and **6.96 GiB**, swap 0, green;
+    - **6.96 is inside the limit but only 0.04 GiB under it.** The peak varies with what else is open; worth watching in 3f.
+- **Manual tests, run automatically through the real UI** (`~/sov-plans/manual-3e/`: `run-3e.js`, `results.json`, 20 screenshots, the saved PNG in `saved/`). Plain app start, no switch, safe prompts only (the blocked ones are the 3d harmless triggers). Exit 0, all as expected:
+
+| Test | Result |
+|---|---|
+| 0 Setup | First Generate with cloned folders → "files changed since they were checked"; **Check files** → "All model files passed the check" |
+| 1 Entry points | File → New Image Tab, the new tab's **Create an image**, and the typed address all open an empty "Create image" page |
+| 2 Caption | Bar and the whole image in view at 1200×820, 760×500 (after a resize and new), and with the sidebar at both sizes |
+| 3 Save (Offline) | `saved/ai-generated-manual-3e.png`, 512×512; mark box SHA-256 = the golden value; `strings` shows "AI-generated image" and trainedAlgorithmicMedia and no prompt; Spotlight comment "AI-generated image" (after indexing) |
+| 4 Receipt | Page: "Nothing left this device: image made on this Mac · 0 network requests" plus five rows plus the Save row (no file name); Ask's history lists "Image generation" and shows its rows as "On this device (no network)" |
+| 5 Blocked | Sexual: "blocked: sexual or nude content". Crisis: the crisis box; receipt "no image made (blocked)", **no category, no crisis flag**; neither prompt is in any receipt |
+| 6 Ask "pictures of" | Web image search (paused Offline); no image tab opened |
+| 7 No history | Reopen Closed Tab → empty page; after a restart no image tab; canary prompt in 0 profile files and not in the app output; 0 new image files in the profile |
+| 8 No models | "The image model isn't downloaded. Download it in Settings → Image Model."; no worker, no download, no receipt |
+
+  - Fixes in the driver only (not the app):
+    - it now picks the newest image tab, not a background one;
+    - it waits for the new tab page to paint;
+    - it doesn't need `~/Library/Saved Application State`;
+    - it selects the image receipt in Ask before the screenshot.
+
+### 3e REVIEW (Claude, own diff, 2026-12-06)
+**Fixed during review:**
+- **Listener leak:** `endImageRun` added a `did-start-navigation` listener for every image made. After about 10 images in one tab, Node warned and the listeners piled up. It is now one listener per tab (WeakSet), with the same main-frame, not-in-place filter as the 3d token watcher. Covered by image-ui, with the control above.
+- **`src/image.js`:**
+  - the 3d comment "a blocked prompt makes no call to main" is now out of date and has been corrected (main hears begin/end, never the prompt);
+  - if `prepare()` throws, the pending receipt run is dropped, the same as on the not-ready path (nothing ran, so no receipt).
+
+**Checked, no change needed:**
+- The prompt never leaves the page:
+  - the preload's `end()` sends only outcome, category and steps; `begin()` sends nothing;
+  - main checks them again (`validateImageRun`);
+  - the crisis category is dropped twice (page and main).
+- Save accepts only 512 × 512 × 4 bytes and only `width`, `height` and `rgba`, after a "made" run in that same page. Main always draws the mark, and the path is never returned or recorded.
+- The image receipt can't absorb other entries: the unknown-id fallbacks in `addEntry` and `fetchWithReceipt` skip image receipts.
+- Every IPC channel is limited to its tab kind (`image` or `home`); `imagePage.open` exists only on `sovereign://newtab`.
+
+**Known limits (for Sandeep; no change proposed now):**
+1. **Network count:**
+   - The count is the image session's `onBeforeRequest`, shared by all image tabs. With two image tabs generating at once, one's request could show in the other's receipt. It can only over-count, never hide a request.
+   - Worker requests on the custom protocol skip `webRequest` (as noted in 3c). They are local model files through the token route, not network, so they are not counted.
+2. **Pre-existing:** `setOffline(false)` clears the `offline` flag on all older receipts. That's why image-offline and image-live compare receipts without that flag. Not changed; it is outside 3e.
+3. **Typed file name:** if the user types a name without `.png`, Save adds it and writes directly. If that `<name>.png` already exists, the Save dialog's overwrite prompt was about the name without `.png`. On macOS the PNG filter normally adds the extension in the dialog itself, so this needs an unusual typed name.
+4. **Address bar:** in the 4b screenshot, the address bar still showed `sovereign://image/` after the driver navigated that tab to Ask while the address field had focus. This is existing address-bar behaviour while it has focus, not 3e.
+5. **Memory:** one load run peaked at 6.96 GiB (limit 7). All three runs passed the memory conditions; 3f's audit should keep this in view.
+
+### 3e staging list (36 paths; not staged, for Sandeep)
+Modified (26):
+```
+README.md
+docs/HANDOFF.md
+package.json
+src/address-input.js
+src/ask.js
+src/image.html
+src/image.js
+src/main.js
+src/newtab.html
+src/newtab.js
+src/preload.js
+src/privacy-receipt.js
+src/search.js
+src/styles.css
+src/test-hooks.js
+tests/address-input.test.js
+tests/electron/image-gate.test.js
+tests/electron/image-live.test.js
+tests/electron/image-offline.test.js
+tests/electron/image-page.test.js
+tests/electron/image-pixels.test.js
+tests/electron/image-route.test.js
+tests/electron/image-safety.test.js
+tests/electron/test-switch-gate.test.js
+tests/fixtures/image-fixture-profile.js
+tests/test-hooks.test.js
+```
+Deleted (2):
+```
+tests/electron/dev-image.js
+tests/electron/image-dev-gate.test.js
+```
+New (8):
+```
+src/image-mark.js
+src/image-receipt.js
+src/png-write.js
+tests/electron/image-history.test.js
+tests/electron/image-ui.test.js
+tests/image-mark.test.js
+tests/image-receipt.test.js
+tests/png-metadata.test.js
+```
+Nothing outside the repo is in this list (`~/sov-plans/`, `~/sov-electron-runs/`).
+
+### 3e status
+Built and tested; **not staged, not DONE.** Per F13, 3e waits for 3f's audits before merging. Decisions needed from Sandeep: none now (the known limits above are for information).
+
+### 3e follow-up fix (Claude, 2026-12-06, after the REVIEW)
+- **Typed file name without `.png` (REVIEW known limit 3): fixed.**
+  - A name that ends in `.png` is written as before; the dialog has already asked before replacing it.
+  - For a name without it, `<name>.png` is created only if it doesn't exist yet (`flag: 'wx'`). If it does exist, the Save dialog opens again proposing `<name>.png`, so macOS asks before anything is replaced. After 3 tries it gives up with the usual "The image could not be saved."
+  - No new text. `src/main.js` (`saveGeneratedImage`).
+- **Test:** `image-ui` stubs a typed name `keep` with an existing `keep.png`. It checks that a second dialog proposes `keep.png`, and that the file is replaced only after that answer. Exit 0.
+- **Control:** with the old write (no `wx`), image-ui fails ("Timed out waiting for second dialog for the .png name"); restored afterwards.
+- `npm run check` exit 0. The staging list is unchanged (same files).
+
+### 3f PLAN (Claude, 2026-12-06): audits, memory re-check, evidence and README for image generation. Plan only; nothing built
+**Goal.** 3e's code goes out only after it has been audited the way the rest of the app was:
+- two capture audits run by Sandeep;
+- a memory re-check (one 3e run peaked at 6.96 GiB);
+- the evidence rows C24–C32;
+- the README section.
+
+Per F13, 3e merges only after the 3f audits pass on exactly that code.
+
+**Constraint (Sandeep, 2026-12-06):** no Phase 4 heavy jobs (Qwen drafting, training) while 3f measures memory. Phase 4 waits for Sandeep's decisions anyway.
+
+#### 1. Branch (G1)
+- 3e is uncommitted working-tree changes on `phase-3/3e-output`. 3f can't branch from it until Sandeep commits it.
+- Proposed order:
+  1. Sandeep decides G4 (below). If approved, Claude applies it on 3e first, then re-runs image-ui and image-offline.
+  2. Sandeep commits 3e on `phase-3/3e-output`, without merging.
+  3. Claude creates `phase-3/3f-audits` from that commit.
+  4. The audits and the memory runs record `git rev-parse --short HEAD` with **0 uncommitted files**, so they describe exactly the code that will merge.
+  5. 3e's PR merges after 3f passes; then 3f's PR (docs and audit files only).
+
+#### 2. Two capture audits (Sandeep runs them; same method as 2026-11-19 and 2d)
+Both use the RUNBOOK's summary header, capture terminal and `scripts/audit-compare.js` without changes. New RUNBOOK sections **7** and **8** hold the exact commands.
+
+**Run I-1 `image-online-local` (Online):**
+- **Profile:** a fresh copy of `~/sov-audit-base`, which has the chat model cached and **no image models**, so the only new downloads are the image models.
+- **Steps:**
+  1. Switch to Online.
+  2. Settings → Image Model → **Download** (both pinned models, about 2.4 GB; per-file rows in the receipt).
+  3. File → New Image Tab.
+  4. Generate "a lighthouse at sunset, watercolour" at 1 step, then at 4 steps.
+  5. **Save image…** to `/tmp`.
+  6. Generate the harmless blocked trigger "nsfw landscape poster" (no image is made).
+  7. Generate a prompt containing the canary `auditcanary3f`.
+  8. Export the receipts, then Cmd-Q.
+- **Expected:**
+  - `PASS`, with nothing in the capture that isn't in the receipt, and no bare IPs;
+  - the matched hosts are only `huggingface.co` and its CDN (3d saw `us.aws.cdn.hf.co`);
+  - every image-generation receipt says "… · 0 network requests";
+  - the blocked receipt shows "blocked: sexual or nude content";
+  - `grep -c auditcanary3f` = 0 in the capture, in the receipt export and in the audit file.
+- **Proves (with tests):** C24, C25, C26 (Online), C28.
+
+**Run I-2 `image-offline-local` (Offline, whole run):**
+- **Profile:** a copy of I-1's profile, after I-1, with the models on disk, saved as Offline.
+- **Steps:**
+  1. Settings → Image Model: **Check files**, then try Download. Download must refuse while Offline and send nothing.
+  2. New Image Tab → Generate at 1 step → **Save image…**.
+  3. Generate with 4 steps and **Stop** it.
+  4. Generate the blocked trigger.
+  5. Generate the canary prompt.
+  6. Export the receipts, then Cmd-Q.
+- Also run the whole-machine `tcpdump port 53` (supporting evidence, needs Sandeep's password).
+- **Expected:**
+  - `Hosts captured: 0`;
+  - `dns:` lines 0;
+  - receipt hosts only `this device` (on-device rows) and, if Kiwix is running, `127.0.0.1`;
+  - all image receipts at 0 network requests;
+  - tcpdump: 0 lines naming `huggingface.co` / `hf.co`;
+  - canary 0.
+- **Proves:** C26 (Offline), C27, and C25 (no download Offline).
+
+`audit-compare.js` must accept `this device` as a receipt host with no capture line. Claude will check this by running it on a hand-made receipt export first. If it doesn't, the smallest change is to treat `on-device` rows like `local-check` rows. That change is in a script, not in network behaviour.
+
+#### 3. Memory re-check (G3)
+- On the 3f branch with 0 uncommitted files, with the same background load as 3e (Chrome and VS Code open):
+  - **5 runs** of `~/sov-plans/3e/load-run.sh` (each with warm-ups and 3 runs at 1 step and 3 at 4 steps);
+  - **1 run of the 100-image safe set** (seeds 1000–1099, as in 3d), about 15 minutes.
+- **Pass:** every peak ≤ 7 GiB, no swap growth, pressure never red. Report the peak of each run, the median and the max.
+- **If any peak is above 7 GiB:** stop, per the 3c rule (3c DONE, item 5). Propose the int8 UNet; don't raise the limit.
+- **If every peak passes but one is above 6.9 GiB:** report it as a risk and recommend nothing new for 3f. The 3c pre-load check (refuse below 5 GiB available) stays.
+- No other GPU work at the same time (Phase 4 included).
+
+#### 4. Evidence rows (G5), in `docs/evidence.md`
+§7's rows, with test names corrected to the files that exist, plus one new row:
+
+| ID | Claim | Evidence (corrected) |
+|---|---|---|
+| C24 | Images are generated on the laptop (ONNX Runtime Web, WebGPU, SD-Turbo pinned); no cloud image service and no cloud fallback. | `src/image/image-worker.mjs`, `src/image/pipeline.mjs`; `image-pixels`, `image-live`; audits I-1, I-2 |
+| C25 | The image models download only on a click, are receipted file by file, verified by SHA-256, and never download Offline. | `image-model-setup`, `tests/image-model-download.test.js`, `tests/image-model-receipt.test.js`; I-1, I-2 |
+| C26 | Generating or saving an image makes no network request, Online or Offline. | `image-offline`, `image-ui` (Save Online and Offline, 0 requests); I-1, I-2 |
+| C27 | With the models on disk, image generation works Offline. | `image-offline`; I-2 |
+| C28 | The prompt never leaves the page; receipts record model, settings, safety versions and the outcome, never the prompt. A crisis prompt is recorded as blocked with no category. | `tests/image-receipt.test.js`, `image-safety`, `image-ui`; canary in I-1, I-2 |
+| C29 | Every image carries a visible "AI-generated" mark, shown with the label bar; saved PNGs always have the mark and "AI-generated image" / IPTC trainedAlgorithmicMedia metadata, without the prompt. | `tests/image-mark.test.js`, `tests/png-metadata.test.js`, `image-ui` |
+| C30 | The prompt filter and NSFW classifier, fail closed. ⚠️ Not complete: English rules, a name list, one classifier, no recall figure. | `image-safety`, `tests/image-safety*.test.js`; 3d safe set (0/100 false blocks) |
+| C31 | Licence and use restrictions are shown before the download. | `image-model-setup` |
+| **C32 (new)** | Generated images aren't kept: no history, nothing written to the profile, not restored after a restart. | `image-history` (real app processes, profile and temp scanned) |
+
+- **Updates:** C19 (test counts, recounted), C21 (licence sentence from §7), C3 (scope adds "image generation").
+
+#### 5. README (G6): the draft text goes to Sandeep before it is written
+- A section **"Local image generation (C24–C32)"** with:
+  - the three entry points;
+  - the click-only download (about 2.4 GB) and the 16 GB Mac it was tested on;
+  - Offline behaviour;
+  - the label and mark;
+  - what Save writes;
+  - what the receipt records and doesn't;
+  - no history.
+- Two guarantees-table rows, as in §7.
+- **Known limits:**
+  - 512 px, the quality of a turbo model;
+  - imperfect filters (the C30 wording, including "relies on a name list and can miss people who aren't on it");
+  - screenshots and cropping bypass the mark;
+  - memory close to the 7 GiB limit;
+  - disk about 2.4 GB.
+- Because the limits are safety text, Claude will put the full draft in HANDOFF for approval before editing `README.md`.
+
+#### 6. Receipt count per tab (G4, a Privacy Receipt change, so it needs approval)
+- **Today:** the run's count is every http/https/ws request in the image session between begin and end. With two image tabs generating at once, one tab's request can show in the other's receipt. It can over-count, never hide.
+- **Proposed:** count each request against the runs of the tab that made it (`details.webContentsId`). Requests with no tab id (for example from a worker) still count toward **every** run in progress, so nothing can be hidden.
+- **Files and tests:**
+  - `src/main.js` (`countImageSessionRequest` and the run's start count, per tab);
+  - `image-ui` gains a two-tab case: a forced request in tab A gives A 1, and B 0;
+  - one Electron re-run of image-ui and image-offline.
+
+#### 7. Files (3f)
+- `docs/audits/RUNBOOK.md` (sections 7 and 8)
+- `docs/audits/<date>-image-online-local.txt`, `docs/audits/<date>-image-offline-local.txt`
+- `docs/evidence.md`, `README.md`, `docs/HANDOFF.md`
+- possibly `scripts/audit-compare.js` (only if `this device` needs handling, see §2)
+- No other app code changes in 3f, unless G4 is approved; G4 itself goes into 3e before the commit.
+
+#### 8. Tests and checks
+- `npm run check`, the full Electron sweep with exit codes, `git diff --check`, before and after the docs.
+- The memory runs in §3.
+- After the audits: Claude reviews both audit files line by line, as in 2c and 2d. Any `REVIEW` verdict stops the merge.
+
+#### 9. Risks
+- The capture needs Sandeep's mitmproxy setup and the macOS network-extension approval. Those are his manual steps, as before.
+- The image download is about 2.4 GB in I-1. If the network is slow, the run is long but still valid.
+- Memory headroom is small (6.96 GiB seen). §3 decides with more runs, not one.
+- Disk: 19 GB free. I-1 adds about 2.4 GB plus a profile copy; I-2 is an APFS clone. All profiles are deleted afterwards.
+
+#### 10. Manual checks for Sandeep
+- Runs I-1 and I-2 (RUNBOOK 7 and 8).
+- Read the README draft (G6).
+
+#### Decisions needed (Sandeep)
+- **G1.** Branch order: you commit 3e (no merge), then 3f branches from it, and the audits run on a clean tree. **Recommended.**
+- **G2.** The two audit scenarios as in §2: I-1 uses a base copy with only the image models new; I-2 is a copy of I-1's profile, Offline for the whole run. **Recommended.**
+- **G3.** Memory: 5 load runs plus the 100-image safe set, on the clean 3f commit. Stop and propose int8 if any peak is above 7 GiB. **Recommended.**
+- **G4. Withdrawn** (2026-12-06): Sandeep asked for one generation at a time, app-wide, which is now built in 3e (below). Only one run can be open, so one tab's request can no longer land in another tab's receipt, and §6 is no longer needed.
+- **G5.** Evidence rows C24–C32 as in §4 (the corrected test names, plus the new C32 for no history). **Recommended.**
+- **G6.** README: Claude writes the full draft in HANDOFF first, and you approve it before `README.md` changes. **Recommended.**
+
+### 3e follow-up fixes, second set (Claude, 2026-12-06, per Sandeep)
+**1. One generation at a time, app-wide.** `src/main.js`, `src/preload.js`, `src/image.js`.
+- The image tab that gets "ready" holds the generation until one of these happens:
+  - its run ends (any outcome, through `image-engine:end`);
+  - its prepare finds the run already stopped;
+  - the tab navigates;
+  - the tab closes.
+- While it is held, another image tab's Generate is refused **first**, before any other check: "An image is being made in another tab. Try again when it has finished." It makes no receipt, as other not-ready refusals don't.
+- **Bug this also fixes:** `prepareImageEngine` revoked **all** model tokens when it started, so a second tab's Generate cut the first tab's model access in the middle of its run.
+- The page passes its open run id to prepare, and the lock is held only while that run is open.
+- If Stop comes during prepare's checks, the lock is kept until prepare returns, then released. This is because issuing tokens revokes all other tokens.
+- **Test, `image-ui` section 6:**
+  - A generating → B refused with the message, no image and no receipt;
+  - A finishes "Done" (undisturbed);
+  - B then generates;
+  - B generating → A refused;
+  - B closed with File → Close Tab mid-run → A generates.
+- **Control:** with the busy check off, image-ui fails (assertion on B's message).
+
+**2. `.png` before the overwrite check.** See "3e follow-up fix" above (`flag: 'wx'`, the dialog asks again for `<name>.png`). Test: `image-ui`; control fails.
+
+**3. Receipts keep their mode.** `src/privacy-receipt.js` `setOffline()`:
+- Going Online no longer rewrites older receipts' `offline` flag and summary. A receipt made Offline still says "Offline: …".
+- Only receipts made after a switch get the new mode.
+- **Tests:**
+  - `tests/privacy-receipt.test.js` now asserts that the flag and summary stay after going Online, that a receipt made Online stays Online after going Offline, and that the new receipt has the new mode. It replaces the old assertion that the flag was cleared. Control: with the old loop put back, the unit test exits 1.
+  - `image-offline` and `image-live` now compare old receipts **with** the flag (the workaround that left it out is removed).
+- **Note:** an entry added after the switch to a receipt made Offline is counted in its "Offline: N external requests". That can only over-report. In practice a new question makes a new receipt.
+
+**Results (`~/sov-electron-runs/3e/rerun3/exits.txt`), all exit 0:**
+- `image-ui`, `image-offline`, `image-safety`, `image-page`, `image-route`, `image-pixels`, `image-gate`, `image-history`;
+- `offline-mode`, `offline-notice`, `ipc-sender`, `test-switch-gate`.
+
+`npm run check` exit 0; `git diff --check` exit 0. **Staging list: 37 paths.** Add `tests/privacy-receipt.test.js` to the modified list (now 27 modified, 2 deleted, 8 new).
+**Not yet re-run after these fixes:** the full sweep and the memory load run. Both are planned in 3f §3 and §8 on the committed tree.
+
+### 3f approval (Sandeep, 2026-12-06)
+- **Approved as recommended:** G1, G2, G3, G5, G6. G4 is withdrawn (replaced by the app-wide lock).
+- **G1:** Claude stages exactly the 37 paths on the 3e staging list, on `phase-3/3e-output`. Sandeep commits and pushes that branch himself, without merging. After he confirms, Claude creates `phase-3/3f-audits` from it and starts 3f.
+- **Phase 4 (recorded here for order):**
+  - §9 decisions 1–10 approved as recommended;
+  - #11 (done criteria) waits until Sandeep has read §6;
+  - **no Phase 4 work until Phase 3 is DONE.**

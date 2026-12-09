@@ -8,9 +8,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { app, webContents } = require('electron');
+const { openImagePage } = require('../fixtures/image-fixture-profile');
 
 process.env.SOVEREIGN_TEST_NETWORK_MODE = 'offline';
-process.env.SOVEREIGN_TEST_IMAGE_GENERATION = '1';
+process.env.SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS = '1';
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-image-pixels-'));
 fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
   ai: { autoDownloadModel: false, setupNoticeSeen: true }, startup: { continueWhereLeftOff: false }, session: { windows: [] }
@@ -70,7 +71,7 @@ async function main() {
   const filesBefore = Object.fromEntries(Object.keys(content).map(p => [p, sha(fs.readFileSync(path.join(modelDir, ...p.split('/'))))]));
   await app.whenReady();
   await waitFor(async () => live().find(w => w.getURL().endsWith('/index.html')), 'toolbar');
-  global.__sovereignOpenImagePage();
+  openImagePage();
   const page = await waitFor(async () => live().find(w => w.getURL().startsWith('sovereign://image/')), 'image page');
   await waitFor(() => page.executeJavaScript('Boolean(window.sovereign?.imageEngine) && document.body.dataset.imageState === "idle"'), 'image page ready');
   const pg = code => page.executeJavaScript(code, true);

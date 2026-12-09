@@ -3,10 +3,11 @@
 // real page, worker, route and ONNX Runtime WebGPU path). Watched during each generation:
 //   - every request any session is about to send (webRequest, on every session incl. the image tab's);
 //   - Node-level http/https/net/tls calls in the main process;
-//   - the Privacy Receipts (an Offline-blocked attempt would be recorded there too).
+//   - the Privacy Receipts (an Offline-blocked attempt would be recorded there too); since 3e each
+//     run adds one image receipt, whose measured count must be 0.
 // sovereign: requests (the app's own pages and the model route) are local and not counted.
 const assert = require('node:assert/strict');
-const { makeImageFixtureProfile, delay, waitFor } = require('../fixtures/image-fixture-profile');
+const { makeImageFixtureProfile, delay, waitFor, openImagePage } = require('../fixtures/image-fixture-profile');
 
 const fixture = makeImageFixtureProfile('image-offline', { networkMode: 'offline' });
 const { app, session, webContents } = require('electron');
@@ -47,7 +48,7 @@ async function main() {
     await waitFor(async () => (await ui('window.sovereign.network.getState()')).mode === mode, `mode ${mode}`);
   };
 
-  global.__sovereignOpenImagePage();
+  openImagePage();
   const page = await waitFor(async () => live().find(w => w.getURL().startsWith('sovereign://image/')), 'image page');
   await waitFor(() => page.executeJavaScript('Boolean(window.sovereign?.imageEngine) && document.body.dataset.imageState === "idle"'), 'image page ready');
   watchSession(page.session);
@@ -56,6 +57,8 @@ async function main() {
   await delay(1000);
 
   const results = [];
+  // Receipts keep their mode (3e), so old receipts must be byte-for-byte unchanged, flag included.
+  const withoutOfflineFlag = receipt => receipt;
   // Runs one generation and checks nothing left the app while it ran. `during` runs mid-generation.
   async function generate(label, { steps = 2, seed = 42, stepDelayMs = 0, during } = {}) {
     const receiptsBefore = JSON.stringify(privacyReceipts.getReceipts());
@@ -74,8 +77,13 @@ async function main() {
     assert.equal(progress, 'Done', `${label}: ${progress}`);
     const image = await pg(`(() => { const c = document.querySelector('#image-canvas'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
       let h = 0; for (let i = 0; i < d.length; i++) h = (h * 31 + d[i]) >>> 0; return h; })()`);
+    // Phase 3e: each run adds exactly one image receipt, which must say 0 network requests (its
+    // count is measured); every other receipt is unchanged.
+    const now = privacyReceipts.getReceipts();
+    const added = now[0];
     const outcome = { label, mode: (await ui('window.sovereign.network.getState()')).mode, sent: sent.slice(sentBefore), nodeCalls: nodeCalls.slice(nodeBefore),
-      receiptsUnchanged: JSON.stringify(privacyReceipts.getReceipts()) === receiptsBefore, image };
+      receiptsUnchanged: JSON.stringify(now.slice(1).map(withoutOfflineFlag)) === JSON.stringify(JSON.parse(receiptsBefore).slice(0, now.length - 1).map(withoutOfflineFlag)) && added?.type === 'image-generation' &&
+        added.summary === 'Nothing left this device: image made on this Mac · 0 network requests', image };
     console.log(JSON.stringify(outcome));
     assert.deepEqual(outcome.sent, [], `${label}: requests sent`);
     assert.deepEqual(outcome.nodeCalls, [], `${label}: Node-level network calls`);

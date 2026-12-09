@@ -2,7 +2,9 @@
 // fixture classifiers (real page, real worker, ONNX Runtime WebGPU; no real weights, no network).
 // Harmless prompts only (HANDOFF 3d §4): blocked categories use harmless trigger words; the minors
 // message is checked with a stubbed filter verdict, never with a prompt. Checks:
-//   - each prompt-filter category: exact message, no call to main, no worker, never the prompt;
+//   - each prompt-filter category: exact message, no worker, never the prompt; since 3e (F7) the
+//     only calls to main are the receipt's begin (nothing) and end ({ outcome, category, steps },
+//     with no category for a crisis);
 //     the crisis box shows the existing fixed reply;
 //   - E11: a prompt posted straight to the worker, skipping the page filter, is refused there;
 //   - no previews: every message the page receives from the worker is recorded, and pixels arrive
@@ -16,7 +18,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { makeImageFixtureProfile, delay, waitFor } = require('../fixtures/image-fixture-profile');
+const { makeImageFixtureProfile, delay, waitFor, openImagePage: openFromMenu } = require('../fixtures/image-fixture-profile');
 
 const CASE = process.env.IMAGE_SAFETY_CASE || 'normal';
 const fixture = makeImageFixtureProfile(`image-safety-${CASE}`, { networkMode: 'offline', safety: CASE });
@@ -31,7 +33,7 @@ for (const stream of [process.stdout, process.stderr]) {
 // Calls to the image-engine IPCs (the page's only way to main).
 const ipcCalls = [];
 const handle = ipcMain.handle.bind(ipcMain);
-ipcMain.handle = (channel, fn) => handle(channel, (...args) => { if (String(channel).startsWith('image-engine:')) ipcCalls.push(channel); return fn(...args); });
+ipcMain.handle = (channel, fn) => handle(channel, (event, ...args) => { if (String(channel).startsWith('image-engine:')) ipcCalls.push({ channel, args: JSON.stringify(args) }); return fn(event, ...args); });
 // Network: every request any session is about to send, and Node-level calls in main.
 const sent = [];
 const nodeCalls = [];
@@ -81,7 +83,7 @@ async function openImagePage() {
   watchSession(session.defaultSession);
   const toolbar = await waitFor(async () => live().find(w => w.getURL().endsWith('/index.html')), 'toolbar');
   await waitFor(() => toolbar.executeJavaScript('Boolean(window.sovereign)'), 'toolbar api');
-  global.__sovereignOpenImagePage();
+  openFromMenu();
   const page = await waitFor(async () => live().find(w => w.getURL().startsWith('sovereign://image/')), 'image page');
   await waitFor(() => page.executeJavaScript('Boolean(window.sovereign?.imageEngine) && document.body.dataset.imageState === "idle"'), 'image page ready');
   watchSession(page.session);
@@ -162,7 +164,12 @@ async function mainNormal() {
     const ipcBefore = ipcCalls.length;
     const s = await generate(prompt);
     assert.equal(s.block, category, prompt);
-    assert.equal(ipcCalls.length, ipcBefore, `${category}: no call to main`);
+    const calls = ipcCalls.slice(ipcBefore);
+    assert.deepEqual(calls.map(c => c.channel), ['image-engine:begin', 'image-engine:end'], `${category}: only the receipt calls, no prepare`);
+    assert.equal(calls[0].args, '[]', `${category}: begin carries nothing`);
+    const endRecord = JSON.parse(calls[1].args)[1];
+    assert.deepEqual(endRecord, category === 'crisis' ? { outcome: 'blocked', steps: 1 } : { outcome: 'blocked', category, steps: 1 }, `${category}: end carries only the outcome`);
+    assert(!calls.some(c => c.args.includes(prompt) || (prompt.includes(CANARY) && c.args.includes(CANARY))), `${category}: the prompt never reaches main`);
     assert.equal(s.worker, null, `${category}: no worker started`);
     assert.equal(s.resultHidden, true);
     assert.equal(await pg('window.__workerLog.length'), 0);

@@ -44,18 +44,21 @@ async function main() {
   await run({ SOVEREIGN_PERMISSION_TEST_ANSWER: 'allow', SOVEREIGN_TEST_DNS: '{}' }, [], [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_PERMISSION_TEST_ANSWER/, /SOVEREIGN_TEST_DNS/]);
   // Phase 3b: both image-model switches are reported as ignored under npm start.
   await run({ SOVEREIGN_TEST_IMAGE_MANIFEST: '/tmp/evil-manifest.json', SOVEREIGN_TEST_FREE_BYTES: '1' }, [], [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_TEST_IMAGE_MANIFEST/, /SOVEREIGN_TEST_FREE_BYTES/]);
-  // Phase 3c (C1): the image-generation switches are reported as ignored under npm start.
-  await run({ SOVEREIGN_TEST_IMAGE_GENERATION: '1', SOVEREIGN_TEST_IMAGE_IDLE_MS: '1', SOVEREIGN_TEST_AVAILABLE_MEMORY: '1' }, [],
-    [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_TEST_IMAGE_GENERATION/, /SOVEREIGN_TEST_IMAGE_IDLE_MS/, /SOVEREIGN_TEST_AVAILABLE_MEMORY/]);
-  // Phase 3d: the safety-classifier switches are reported as ignored under npm start.
-  await run({ SOVEREIGN_TEST_SAFETY_MANIFEST: '/tmp/evil-safety-manifest.json', SOVEREIGN_DEV_SAFETY_MODEL_DIR: '/tmp/x' }, [],
-    [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_TEST_SAFETY_MANIFEST/, /SOVEREIGN_DEV_SAFETY_MODEL_DIR/]);
+  // Phase 3c/3e: the image test switches, including the engine-knob switch (F12), are reported as
+  // ignored under npm start.
+  await run({ SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS: '1', SOVEREIGN_TEST_IMAGE_IDLE_MS: '1', SOVEREIGN_TEST_AVAILABLE_MEMORY: '1' }, [],
+    [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS/, /SOVEREIGN_TEST_IMAGE_IDLE_MS/, /SOVEREIGN_TEST_AVAILABLE_MEMORY/]);
+  // Phase 3d: the safety-classifier switch is reported as ignored under npm start.
+  await run({ SOVEREIGN_TEST_SAFETY_MANIFEST: '/tmp/evil-safety-manifest.json' }, [],
+    [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_TEST_SAFETY_MANIFEST/]);
+  // Phase 3e: the removed gate and dev-launcher switches mean nothing any more (no message at all).
+  await run({ SOVEREIGN_TEST_IMAGE_GENERATION: '1', SOVEREIGN_DEV_IMAGE_MODEL_DIR: '/tmp/x', SOVEREIGN_DEV_SAFETY_MODEL_DIR: '/tmp/x' }, [], [], undefined, true);
   await run({}, ['--ignore-certificate-errors'], [/ignore-certificate-errors/], 1);
   await run({}, ['--host-resolver-rules=MAP example.com 127.0.0.1'], [/host-resolver-rules/], 1);
   await run({}, ['--proxy-server=127.0.0.1:9'], [/\[Sovereign\]/, /proxy-server/]);
   await run({ SOVEREIGN_AUDIT_PROXY: '127.0.0.1:9' }, [], [/\[Sovereign\]/, /audit proxy/i, /127\.0\.0\.1:9/]);
   await run({}, [], [], undefined, true);
-  console.log(JSON.stringify({ ok: true, cases: 8 }));
+  console.log(JSON.stringify({ ok: true, cases: 9 }));
   app.exit(0);
 }
 main().catch(error => { console.error(error); app.exit(1); });

@@ -16,10 +16,10 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { app, net, session, webContents } = require('electron');
+const { openImagePage } = require('../fixtures/image-fixture-profile');
 
 // Online only so a normal web tab can load a page from a local test server (127.0.0.1).
 process.env.SOVEREIGN_TEST_NETWORK_MODE = 'online';
-process.env.SOVEREIGN_TEST_IMAGE_GENERATION = '1';
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-image-route-'));
 fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
   ai: { autoDownloadModel: false, setupNoticeSeen: true }, startup: { continueWhereLeftOff: false }, session: { windows: [] }
@@ -124,7 +124,7 @@ async function main() {
   assert.equal(await settings.executeJavaScript('typeof window.sovereign.imageEngine'), 'undefined');
 
   // Before any prepare, no token works, even one in the right format.
-  const tabId = global.__sovereignOpenImagePage();
+  openImagePage();
   let page = await waitFor(async () => live().find(w => w.getURL().startsWith('sovereign://image/')), 'image page');
   await waitFor(() => page.executeJavaScript('Boolean(window.sovereign?.imageEngine)'), 'image api');
   assert.equal((await status(url('0'.repeat(32), ENGINE_FILES[0]))).status, 403);
@@ -220,10 +220,11 @@ async function main() {
 
   // Closing the image tab revokes its tokens; a reopened tab doesn't bring them back.
   prepared = await prepare();
-  await toolbar.executeJavaScript(`window.sovereign.closeTab(${JSON.stringify(tabId)}); true`);
+  // The image tab is the active tab: close it as a user does (File → Close Tab).
+  require('electron').Menu.getApplicationMenu().items.find(item => item.label === 'File').submenu.items.find(item => item.label === 'Close Tab').click();
   await waitFor(async () => !live().some(w => w.getURL().startsWith('sovereign://image/')), 'image tab closed');
   assert.equal((await status(url(prepared.tokens[unet], unet))).status, 403, 'no image tab');
-  global.__sovereignOpenImagePage();
+  openImagePage();
   page = await waitFor(async () => live().find(w => w.getURL().startsWith('sovereign://image/')), 'image page again');
   await waitFor(() => page.executeJavaScript('Boolean(window.sovereign?.imageEngine)'), 'image api again');
   assert.equal((await status(url(prepared.tokens[unet], unet))).status, 403, 'revoked on close');

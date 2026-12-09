@@ -77,7 +77,7 @@ assert(!OUT.startsWith(REPO + path.sep), 'live output must be outside the repo')
 fs.mkdirSync(OUT, { recursive: true });
 
 process.env.SOVEREIGN_TEST_NETWORK_MODE ||= 'offline';
-process.env.SOVEREIGN_TEST_IMAGE_GENERATION = '1';
+process.env.SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS = '1';
 process.env.SOVEREIGN_TEST_IMAGE_IDLE_MS = '20000';
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-image-live-'));
@@ -235,7 +235,7 @@ async function main() {
   report.chatModelLoadedBeforeImage = Boolean(chatLoaded);
 
   const receiptsBefore = JSON.stringify(privacyReceipts.getReceipts());
-  global.__sovereignOpenImagePage();
+  require('../fixtures/image-fixture-profile').openImagePage();
   const page = await waitFor(async () => live().find(w => w.getURL().startsWith('sovereign://image/')), 'image page');
   await waitFor(() => page.executeJavaScript('Boolean(window.sovereign?.imageEngine) && document.body.dataset.imageState === "idle"'), 'image page ready');
   report.pageIsolated = await page.executeJavaScript('self.crossOriginIsolated');
@@ -318,7 +318,16 @@ async function main() {
 
   sampling = false;
   report.swapAfter = swapUsage();
-  report.network = { nodeRequests: nodeRequests.length, nodeRequestTrace: nodeRequests, sentRequests, receiptsUnchanged: JSON.stringify(privacyReceipts.getReceipts()) === receiptsBefore };
+  report.network = { nodeRequests: nodeRequests.length, nodeRequestTrace: nodeRequests, sentRequests, receiptsUnchanged: (() => {
+    // Phase 3e: each image adds one image receipt, whose measured network count must be 0; every
+    // other receipt is unchanged, its Offline/Online mode included (receipts keep their mode).
+    const strip = receipt => receipt;
+    const now = privacyReceipts.getReceipts();
+    const images = now.filter(r => r.type === 'image-generation' && !JSON.parse(receiptsBefore).some(b => b.id === r.id));
+    const others = now.filter(r => !images.includes(r));
+    return images.every(r => / · 0 network requests$/.test(r.summary)) &&
+      JSON.stringify(others.map(strip)) === JSON.stringify(JSON.parse(receiptsBefore).slice(0, others.length).map(strip));
+  })() };
   report.peakGiB = Math.max(...report.runs.map(r => r.peakGiB));
   report.peakByStepGiB = Object.fromEntries(STEPS.map(s => [s, Math.max(...report.runs.filter(r => r.steps === s).map(r => r.peakGiB))]));
   report.conditions = {

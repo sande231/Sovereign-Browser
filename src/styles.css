@@ -2273,6 +2273,12 @@ button:disabled {
   line-height: 1.4;
 }
 
+.home-image-entry {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}
+
 .home-attachment-status.error {
   color: var(--danger);
 }
@@ -2901,7 +2907,7 @@ button:disabled {
   color: var(--danger);
 }
 
-/* Phase 3c: image page (test-gated). */
+/* Phase 3c: image page. */
 .image-label {
   display: block;
   margin-bottom: 6px;
@@ -2928,28 +2934,60 @@ button:disabled {
   width: 9em;
 }
 
+/* Phase 3e (F3): the label bar is above the image, and the image is sized (image.js fitImage) so
+   the bar and the whole image fit in the view together; the figure is scrolled to the top. */
 .image-result {
   margin: 18px 0 0;
+  padding-top: 4px;
+  max-width: 512px;
+  scroll-margin-top: 8px;
 }
 
 .image-result canvas {
   display: block;
-  width: 100%;
-  max-width: 512px;
+  width: auto;
   height: auto;
+  max-width: 100%;
   border-radius: 8px;
 }
 
 .image-result figcaption {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 0 8px;
   color: var(--text);
+}
+
+.image-result figcaption .image-save {
+  margin-left: auto;
 }
 
 .image-result figcaption span,
 .image-footer {
+  color: var(--muted);
+}
+
+.image-receipt {
+  margin-top: 14px;
+  max-width: 512px;
+  color: var(--text);
+}
+
+.image-receipt summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.image-receipt-summary,
+.image-receipt-cloud {
+  margin: 8px 0 0;
+}
+
+.image-receipt-rows {
+  margin: 8px 0 0;
+  padding-left: 18px;
   color: var(--muted);
 }
 
