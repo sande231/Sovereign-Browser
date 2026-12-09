@@ -1,11 +1,11 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./fixtures/temp-dirs');
 const { createChatStore, legacyChatIds, parseLegacyChats, DELETIONS_FILE_NAME, MAX_CHATS, MAX_MESSAGES, MAX_CHAT_BYTES } = require('../src/chat-store.js');
 
 function tempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-chat-store-'));
+  return makeTempDir('sovereign-chat-store-');
 }
 
 // Every byte of every file in the directory, so a test can prove text is gone from all of them.

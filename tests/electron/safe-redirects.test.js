@@ -2,10 +2,10 @@ process.env.SOVEREIGN_TEST_NETWORK_MODE ||= 'online'; // Offline mode is tested 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { app, webContents } = require('electron');
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-safe-redirects-'));
+const profile = makeTempDir('sovereign-safe-redirects-');
 const downloads = path.join(profile, 'downloads');
 fs.mkdirSync(downloads);
 fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({ ai: { autoDownloadModel: false, setupNoticeSeen: true }, downloads: { askWhereToSave: false }, startup: { continueWhereLeftOff: false }, session: { windows: [] } }));

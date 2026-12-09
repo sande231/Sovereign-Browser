@@ -1,11 +1,11 @@
 process.env.SOVEREIGN_TEST_NETWORK_MODE ||= 'online'; // Offline mode is tested in offline-mode.test.js.
 const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { app, webContents } = require('electron');
 
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-auto-setup-profile-'));
+const profile = makeTempDir('sovereign-auto-setup-profile-');
 process.env.SOVEREIGN_USER_DATA_DIR = profile;
 
 function listen(handler) {

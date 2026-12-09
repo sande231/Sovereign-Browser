@@ -13,14 +13,14 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { app, net, session, webContents } = require('electron');
 const { openImagePage } = require('../fixtures/image-fixture-profile');
 
 // Online only so a normal web tab can load a page from a local test server (127.0.0.1).
 process.env.SOVEREIGN_TEST_NETWORK_MODE = 'online';
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-image-route-'));
+const profile = makeTempDir('sovereign-image-route-');
 fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
   ai: { autoDownloadModel: false, setupNoticeSeen: true }, startup: { continueWhereLeftOff: false }, session: { windows: [] }
 }));

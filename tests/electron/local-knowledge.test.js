@@ -3,11 +3,12 @@ const fs = require('node:fs'),
   os = require('node:os'),
   path = require('node:path'),
   http = require('node:http');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const {
   app,
   webContents
 } = require('electron');
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-knowledge-'));
+const profile = makeTempDir('sovereign-knowledge-');
 process.env.SOVEREIGN_USER_DATA_DIR = profile;
 let activeCase = 'a-start',
   counts = {

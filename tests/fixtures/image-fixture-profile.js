@@ -4,8 +4,8 @@
 // required, because it sets the gated test switches main reads at load. No real weights, no network.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./temp-dirs');
 const { buildFixtureModelFiles, buildSafetyFixtureFiles } = require('./image-fixture-models');
 
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -15,7 +15,7 @@ const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 // Phase 3e: generation is always on; `knobs` turns on the gated engine test knobs (F12), and
 // `models: false` leaves both models off disk (a fresh install).
 function makeImageFixtureProfile(name, { networkMode = 'offline', knobs = true, env = {}, safety = 'normal', models = true } = {}) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), `sovereign-${name}-`));
+  const profile = makeTempDir(`sovereign-${name}-`);
   fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
     ai: { autoDownloadModel: false, setupNoticeSeen: true }, startup: { continueWhereLeftOff: false }, session: { windows: [] }
   }));

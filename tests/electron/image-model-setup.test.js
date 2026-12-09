@@ -8,12 +8,12 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const zlib = require('node:zlib');
 const { app, webContents } = require('electron');
 
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-image-model-'));
+const profile = makeTempDir('sovereign-image-model-');
 fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
   ai: { autoDownloadModel: false, setupNoticeSeen: true }, startup: { continueWhereLeftOff: false }, session: { windows: [] }
 }));

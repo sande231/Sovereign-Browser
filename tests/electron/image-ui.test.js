@@ -11,8 +11,8 @@
 //     a crisis prompt is recorded with no category; a forced request shows up in the count.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { makeImageFixtureProfile, delay, waitFor, openImagePage } = require('../fixtures/image-fixture-profile');
 
 const fixture = makeImageFixtureProfile('image-ui', { networkMode: 'offline' });
@@ -23,7 +23,7 @@ const { SAVE_ROW } = require('../../src/image-receipt');
 
 const CANARY = 'canary-ui-zx77';
 const live = () => webContents.getAllWebContents().filter(w => !w.isDestroyed());
-const saveDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-image-ui-saved-'));
+const saveDir = makeTempDir('sovereign-image-ui-saved-');
 const dialogCalls = [];
 let dialogAnswer = 'save';
 dialog.showSaveDialog = async (...args) => {

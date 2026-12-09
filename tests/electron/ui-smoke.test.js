@@ -1,11 +1,11 @@
 process.env.SOVEREIGN_TEST_NETWORK_MODE ||= 'online'; // Offline mode is tested in offline-mode.test.js.
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { app, BaseWindow, nativeImage, webContents } = require('electron');
 
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-ui-smoke-profile-'));
-const screenshotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-ui-smoke-shots-'));
+const profile = makeTempDir('sovereign-ui-smoke-profile-');
+const screenshotDir = makeTempDir('sovereign-ui-smoke-shots-');
 
 fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
   ai: {

@@ -1,12 +1,12 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./fixtures/temp-dirs');
 const { collectDataset, datasetUserDataDir, seedDatasetPreferences } = require('../src/dataset-collection');
 const utils = require('../src/search-utils');
 
 (async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-dataset-'));
+  const dir = makeTempDir('sovereign-dataset-');
   const previousDelay = process.env.SOVEREIGN_DATASET_DELAY_MS;
   delete process.env.SOVEREIGN_DATASET_DELAY_MS;
   try {

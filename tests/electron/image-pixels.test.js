@@ -5,14 +5,14 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { app, webContents } = require('electron');
 const { openImagePage } = require('../fixtures/image-fixture-profile');
 
 process.env.SOVEREIGN_TEST_NETWORK_MODE = 'offline';
 process.env.SOVEREIGN_TEST_IMAGE_ENGINE_KNOBS = '1';
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-image-pixels-'));
+const profile = makeTempDir('sovereign-image-pixels-');
 fs.writeFileSync(path.join(profile, 'preferences.json'), JSON.stringify({
   ai: { autoDownloadModel: false, setupNoticeSeen: true }, startup: { continueWhereLeftOff: false }, session: { windows: [] }
 }));

@@ -9,8 +9,8 @@ const dgram = require('node:dgram');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('../fixtures/temp-dirs');
 const { spawn } = require('node:child_process');
 
 const phase = (process.argv.find(arg => arg.startsWith('--phase=')) || '--phase=orchestrate').slice(8);
@@ -45,7 +45,7 @@ function runPhase(name, { profile, env = {}, ports }) {
 }
 
 function makeProfile(prefs) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sovereign-offline-'));
+  const dir = makeTempDir('sovereign-offline-');
   fs.mkdirSync(path.join(dir, 'downloads'));
   if (prefs === 'corrupt') fs.writeFileSync(path.join(dir, 'preferences.json'), 'not json {');
   else if (prefs) fs.writeFileSync(path.join(dir, 'preferences.json'), JSON.stringify(prefs));
