@@ -4120,10 +4120,12 @@ function closeTab(state, tabId) {
   state.tabs.delete(tabId);
   tabOwners.delete(tabId);
   aiStates.delete(tabId);
-  findStates.delete(tab.view.webContents.id);
-
-  if (!tab.view.webContents.isDestroyed()) {
-    tab.view.webContents.destroy();
+  const contents = tab.view?.webContents;
+  if (contents) {
+    findStates.delete(contents.id);
+    if (!contents.isDestroyed()) {
+      contents.destroy();
+    }
   }
 
   if (state.tabs.size === 0) {
@@ -4150,8 +4152,9 @@ function replaceTabWithWebView(state, tab) {
   if (wasActive) {
     state.window.contentView.removeChildView(tab.view);
   }
-  if (!tab.view.webContents.isDestroyed()) {
-    tab.view.webContents.destroy();
+  const oldContents = tab.view?.webContents;
+  if (oldContents && !oldContents.isDestroyed()) {
+    oldContents.destroy();
   }
 
   tab.kind = 'web';
@@ -4239,9 +4242,10 @@ function createSidebarView(state) {
   });
   lockNavigation(state.sidebarView.webContents);
 
-  aiWebContentsIds.add(state.sidebarView.webContents.id);
+  const sidebarContentsId = state.sidebarView.webContents.id;
+  aiWebContentsIds.add(sidebarContentsId);
   state.sidebarView.webContents.on('destroyed', () => {
-    aiWebContentsIds.delete(state.sidebarView.webContents.id);
+    aiWebContentsIds.delete(sidebarContentsId);
   });
   state.sidebarView.webContents.on('console-message', event => {
     const text = event?.message;
@@ -4280,19 +4284,23 @@ function toggleSidebar(state) {
   setSidebarVisible(state, !state.sidebarVisible);
 }
 
+// A view's webContents is undefined once those contents have been destroyed, so each one is checked.
 function destroyWindowTabs(state) {
   for (const tab of state.tabs.values()) {
     tabOwners.delete(tab.id);
     aiStates.delete(tab.id);
-    findStates.delete(tab.view.webContents.id);
-    if (!tab.view.webContents.isDestroyed()) {
-      tab.view.webContents.destroy();
+    const contents = tab.view?.webContents;
+    if (!contents) continue;
+    findStates.delete(contents.id);
+    if (!contents.isDestroyed()) {
+      contents.destroy();
     }
   }
 
-  if (state.sidebarView && !state.sidebarView.webContents.isDestroyed()) {
-    aiWebContentsIds.delete(state.sidebarView.webContents.id);
-    state.sidebarView.webContents.destroy();
+  const sidebarContents = state.sidebarView?.webContents;
+  if (sidebarContents && !sidebarContents.isDestroyed()) {
+    aiWebContentsIds.delete(sidebarContents.id);
+    sidebarContents.destroy();
   }
 
   state.tabs.clear();
@@ -5421,7 +5429,9 @@ app.on('before-quit', () => {
   }
   for (const id of pendingChatConsents.keys()) discardPendingChat(id);
   saveOpenSessionNow();
-  destroyModelSetupWindow();
+  // The hidden model-setup window is not destroyed here: app.quit() closes it with the other
+  // windows, and its 'closed' handler clears the setup state. Destroying it here left its
+  // webContents alive into shutdown, and a garbage collection then could abort V8 at quit.
 });
 
 handleTrusted('browser:get-state', {}, event => {
