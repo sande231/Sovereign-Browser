@@ -12202,3 +12202,31 @@ Report: ~/sov-plans/phase4/postmerge-codex-review.md. It covers main 1032f1b. Re
   - "Done" now lists Phase 4 (fine-tuning experiment, negative result).
   - The Phase 4 line now links the paper draft §4.6 in docs/paper/.
   - The Phase 5 line notes that a paper draft (not submitted) is in docs/paper/.
+
+### Timestamp correction and the final full run on main (2026-12-10 15:01, Claude)
+- Correction: several of Claude's entries this afternoon were stamped ahead of the real clock, because the time was estimated instead of read. File times show the director report finalised at 14:32 (stamped "15:05"), the paper review and staging at about 14:45 (stamped "15:20", hash re-check "15:15") and the README check at about 14:55 (stamped "15:40"). The content of those entries is unaffected. From now on every stamp is taken from `date`.
+- 15:00: final full run on main 865010b started under the lock (one_electron.sh, one suite at a time): `npm run check` plus all 37 Electron suites. media-chat-live is excluded because it needs the internet. image-live skips by design without its model folder. The batch stops on a timeout or a V8 abort. Evidence: ~/sov-plans/phase4/week2-evidence/final-main-20261210-1500/. Codex's fix/teardown-followup takes the lock afterwards.
+- 15:08 (Claude): the final full run on main 865010b ALL PASSED. Lock held 15:00:52–15:08:35, one suite at a time. `npm run check` exit 0, and all 37 Electron suites exit 0. image-live skipped by design (no model folder); media-chat-live was excluded (internet). No V8 abort, no Electron left after any run, and no Electron crash report written during the run. The only external URL in the logs is Electron's security-warning text (electronjs.org/docs/tutorial/security), which is a log message, not a request. Evidence: ~/sov-plans/phase4/week2-evidence/final-main-20261210-1500/. The lock is free for Codex's fix/teardown-followup.
+
+### fix/teardown-followup: REVIEW of Codex's build (2026-12-10 15:31, Claude)
+Report: ~/sov-plans/phase4/followup-report.md. Evidence: ~/sov-plans/phase4/week2-evidence/teardown-followup-20261210/. Worktree ~/Sovereign-Browser-followup, branch fix/teardown-followup off main 865010b.
+- The three approved items are built:
+  - (1) the teardown test's uncaughtException handler calls app.exit(1) at once;
+  - (2) attachTabEvents captures the page id and deletes its findStates entry on 'destroyed' (main.js:3562);
+  - (3) the test polls a read-only accessor until the tab really has no page, replacing the 300 ms waits. The accessor exists only under IS_TEST_RUN (main.js:7335) and returns only tab ids, hasContents and findState ids.
+- New test tests/electron/find-state-cleanup.test.js is loopback-only.
+- No change to test-hooks, switches, network, the guard, the Receipt or user-facing text. TEXT_MODEL is null.
+- Codex's runs, under its own lock 15:09:11–15:14:34, after Claude's full run released at 15:08:35 (no overlap):
+  - Find control without the listener: exit 1 with the expected assertion.
+  - Pre-#25 control (f6cec40): exit 1 with the original destroyWindowTabs TypeError, so the new state check didn't weaken the test.
+  - find-state-cleanup: pass.
+  - window-close-teardown: 10/10 final.
+  - ui-smoke, browser-features, chat-deletion, sensitive-guard, generation-shutdown and test-switch-gate: once each, all pass.
+- The "initial test race": the first sequence failed run 6 of 6. The log shows "TypeError: Cannot read properties of undefined (reading 'isLoading') at tabSnapshot (main.js:802)": a Downloads load event broadcast state while the deliberately destroyed home tab was still registered. Codex made the fixtures wait for Downloads to finish loading before destroying a page; no guard was added and no timeout raised. The controls were repeated, then 10/10. The fail-fast handler is what surfaced it. I checked whether a normal app can reach that state: tabs are opened through createTab, not as script windows, so a page can't close its own tab. Nothing else in production destroys a tab's page while the tab stays registered. So tabSnapshot's assumption is a latent weakness, not a live bug. Backlog: guard tabSnapshot against a missing page, with a delayed-load regression test.
+- Other limits, all backlog:
+  - Find state of internal-page tabs (attachSearchTabEvents) isn't covered.
+  - Destroying a page while its Find result is still in flight is untested.
+  - Windows/Linux was not run.
+- Claude's checks: npm run check exit 0. Under the lock at 15:30:41–15:30:45, find-state-cleanup and window-close-teardown passed once each.
+- Verdict: good. Staged: package.json, src/main.js, tests/electron/window-close-teardown.test.js, tests/electron/find-state-cleanup.test.js, plus docs/HANDOFF.md (this afternoon's entries, copied from ~/Sovereign-Browser).
+- Process note: Claude's first write of this entry used an unquoted heredoc, so the shell ran its backtick-quoted text. That ran `npm run check` once in ~/Sovereign-Browser (Node tests only, no Electron; the rebuilt files were identical, so there was no file change) and garbled the entry. It was rewritten at the time shown in the heading.

@@ -3559,6 +3559,10 @@ function runFindInActiveTab(state, query, options = {}) {
 
 function attachTabEvents(tab) {
   const wc = tab.view.webContents;
+  const contentsId = wc.id;
+  wc.once('destroyed', () => {
+    findStates.delete(contentsId);
+  });
 
   wc.on('page-title-updated', (_event, title) => {
     tab.title = title || tab.title;
@@ -7326,3 +7330,14 @@ handleTrusted('browser:open-external', {}, async (event, url) => {
   await openExternalOnline(checked.url);
   return { ok: true };
 });
+
+// Primitive snapshots only; unavailable outside the existing Electron test gate.
+if (IS_TEST_RUN) {
+  module.exports.getTeardownTestState = () => ({
+    tabs: [...windows.values()].flatMap(state => [...state.tabs.values()].map(tab => ({
+      tabId: tab.id,
+      hasContents: Boolean(tab.view?.webContents)
+    }))),
+    findStateIds: [...findStates.keys()]
+  });
+}
