@@ -1,0 +1,41 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { makeTempDir } = require('./fixtures/temp-dirs');
+const { fixture } = require('./fixtures/text-model');
+const D = require('../src/text-model-download');
+const { validateReferences } = require('../src/text-model-files');
+async function main() {
+  const { manifest, payloads } = fixture();
+  const rootDir = await fs.realpath(makeTempDir('sovereign-text-failures-'));
+  const dir = D.modelDir(rootDir, manifest);
+  const args = { rootDir, manifest, freeBytes: async () => 1e10, isOffline: () => false, signal: new AbortController().signal };
+  const response = (bytes, status = 200, headers = {}) => new Response(bytes, { status, headers: { 'content-length': String(bytes.length), ...headers } });
+  const good = async (url, opts) => { opts.beforeHop({ url }); opts.onHop({ url, index: 0 }); return response(payloads[url.split('/').pop()]); };
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'params_shard_0.bin.part'), Buffer.from('tiny'));
+  await assert.rejects(D.downloadModel({ ...args, fetchFile: async () => response(Buffer.from('weights!'), 206, { 'content-range': 'bytes 0-7/12' }) }), /ended early. Click Resume/);
+  assert.equal((await D.downloadModel({ ...args, fetchFile: good })).complete, true, 'ignored Range 200 restarts successfully');
+  await fs.unlink(path.join(dir, 'params_shard_0.bin'));
+  await assert.rejects(D.downloadModel({ ...args, fetchFile: async () => response(Buffer.alloc(13), 200, { 'content-length': '12' }) }), /ended early. Click Resume/);
+  await assert.rejects(D.downloadModel({ ...args, fetchFile: async () => response(Buffer.alloc(3), 200, { 'content-length': '12' }) }), /ended early/);
+  await fs.rm(path.join(dir, 'params_shard_0.bin.part'), { force: true });
+  await assert.rejects(D.downloadModel({ ...args, fetchFile: async () => response(Buffer.alloc(12), 503) }), /HTTP 503/);
+  let offline = false, contacted = 0;
+  await assert.rejects(D.downloadModel({ ...args, isOffline: () => offline, fetchFile: async (url, opts) => {
+    opts.beforeHop({ url }); opts.onHop({ url, index: 0 }); contacted++; offline = true;
+    opts.beforeHop({ url: 'https://cdn.example.com/file' }); throw new Error('must not dispatch redirect');
+  } }), /Offline/);
+  assert.equal(contacted, 1);
+  const aborted = new AbortController(); aborted.abort(new Error('cancelled'));
+  await assert.rejects(D.downloadModel({ ...args, signal: aborted.signal, fetchFile: good }), /cancelled/);
+  const content = new Map(Object.entries(payloads).map(([k, v]) => [k, v.toString()]));
+  content.set('tensor-cache.json', JSON.stringify({ records: [{ dataPath: 'https://evil.example/x', nbytes: 12 }] }));
+  assert.throws(() => validateReferences(manifest, content));
+  content.set('tensor-cache.json', payloads['tensor-cache.json'].toString());
+  content.set('mlc-chat-config.json', JSON.stringify({ tokenizer_files: ['../tokenizer.json'] }));
+  assert.throws(() => validateReferences(manifest, content));
+  await fs.rm(rootDir, { recursive: true, force: true });
+  console.log('text model resume, failure and Offline race tests passed');
+}
+main().catch(e => { console.error(e); process.exitCode = 1; });

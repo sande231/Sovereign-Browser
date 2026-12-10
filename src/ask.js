@@ -234,7 +234,7 @@ function renderPrivacyReceipt(receipt) {
     host.textContent = entry.host || 'unknown';
     const sent = document.createElement('td');
     // Outcome is "sent" or "attempted, failed: …"; failed attempts stay visible.
-    sent.textContent = (entry.whatWasSent || 'request metadata only') + (entry.outcome ? ` – ${entry.outcome}` : '');
+    sent.textContent = (entry.purpose ? entry.purpose + ': ' : '') + (entry.whatWasSent || 'request metadata only') + (entry.outcome ? ` – ${entry.outcome}` : '');
     row.append(category, host, sent);
     privacyReceiptRows.append(row);
   }
@@ -2003,6 +2003,12 @@ function renderModelSetupState(state = setupState) {
   }
 
   const cached = Boolean(current.cached || modelCached);
+  if (current.model?.optionalVerified) {
+    modelSetupCard.hidden = false;
+    modelStatus.textContent = engineLoaded ? current.model.labels.loaded : current.text;
+    downloadModelButton.textContent = current.model.labels[window.SovereignTextModelState.mainAction({ ...current, loaded: engineLoaded })];
+    downloadModelButton.disabled = engineLoaded || current.status === 'checking'; return;
+  }
   if (engineLoaded) {
     modelSetupCard.hidden = true;
     return;
@@ -2071,21 +2077,27 @@ async function refreshModelCacheState() {
 async function loadModel() {
   downloadModelButton.disabled = true;
   modelSetupCard.hidden = false;
-  setStatus('Preparing local model...');
-  modelStatus.textContent = 'Preparing local model...';
+  const labels = setupState?.model?.labels;
+  setStatus(labels?.loading || 'Preparing local model...');
+  modelStatus.textContent = labels?.loading || 'Preparing local model...';
   try {
     const engineApi = getEngineApi();
-    await engineApi.loadModel(progress => {
+    const outcome = await engineApi.loadModel(progress => {
       const text = progress?.text || 'Downloading/loading model files...';
-      const percent = Number.isFinite(progress?.progress) ? ` ${Math.round(progress.progress * 100)}%` : '';
+      const percent = !labels && Number.isFinite(progress?.progress) ? ` ${Math.round(progress.progress * 100)}%` : '';
       modelStatus.textContent = `${text}${percent}`;
       setStatus(`${text}${percent}`);
     }, selectedModelId());
+    if (outcome?.canceled || outcome?.absent) {
+      engineLoaded = false;
+      setupState = await window.sovereign.modelSetup.getState();
+      renderModelSetupState(setupState); setStatus(setupState.text); return;
+    }
     engineLoaded = true;
     modelCached = true;
-    modelStatus.textContent = 'Local model ready.';
+    modelStatus.textContent = labels?.loaded || 'Local model ready.';
     modelSetupCard.hidden = true;
-    setStatus('Local model ready.');
+    setStatus(labels?.loaded || 'Local model ready.');
     if (pendingQuestion) {
       const question = pendingQuestion;
       const webEnabled = pendingWebEnabled;
@@ -2097,11 +2109,12 @@ async function loadModel() {
     }
   } catch (error) {
     logAsk('model setup failed', describeError(error));
-    modelStatus.textContent = `Local model setup failed: ${error.message}`;
-    setStatus(`Local model setup failed: ${error.message}`, true);
+    modelStatus.textContent = labels ? labels.error.replace('{reason}', error.message) : `Local model setup failed: ${error.message}`;
+    setStatus(modelStatus.textContent, true);
   } finally {
     downloadModelButton.disabled = false;
-    downloadModelButton.textContent = modelCached ? 'Load cached model' : 'Download model';
+    if (setupState?.model?.optionalVerified) renderModelSetupState(setupState);
+    else downloadModelButton.textContent = modelCached ? 'Load cached model' : 'Download model';
   }
 }
 
@@ -2129,7 +2142,7 @@ async function ensureModelReady(question, options = {}) {
     } else {
       if (!['checking', 'downloading'].includes(status) && setupState?.settings?.autoDownloadModel !== false) {
         try {
-          setupState = await window.sovereign.modelSetup.start();
+          setupState = await window.sovereign.modelSetup.start({ userInitiated: false });
           renderModelSetupState(setupState);
         } catch (error) {
           setStatus(`Could not start AI setup: ${error.message}`, true);
@@ -3133,14 +3146,17 @@ async function runPendingQuestionIfReady() {
 }
 
 function handleModelSetupState(state) {
+  if (window.SovereignTextModelState.candidateTransition(setupState?.model, state?.model)) {
+    engineLoaded = false; modelCached = false;
+    getEngineApi().unload?.().catch(() => {});
+  }
   setupState = state;
   if (state?.settings) {
     saveChatsOnDevice = Boolean(state.settings.saveChatsOnDevice);
     renderChatHistory();
   }
-  if (state?.cached) {
-    modelCached = true;
-  }
+  if (state?.model?.optionalVerified) modelCached = Boolean(state.cached);
+  else if (state?.cached) modelCached = true;
   renderModelSetupState(state);
   if (state?.status === 'canceled') {
     pendingQuestion = '';
@@ -3159,6 +3175,12 @@ function handleModelSetupState(state) {
 }
 
 async function handleModelSetupButton() {
+  if (setupState?.model?.optionalVerified) {
+    if (setupState.status === 'downloading') await window.sovereign.modelSetup.cancel();
+    else if (window.SovereignTextModelState.mainAction(setupState) !== 'loadAction') await window.sovereign.modelSetup.start();
+    else await loadModel();
+    return;
+  }
   const status = setupState?.status || '';
   if (status === 'downloading') {
     pendingQuestion = '';
@@ -3368,7 +3390,7 @@ window.sovereign.network.getState()
 // next question. While an answer is being written, the image page is told to wait instead.
 window.sovereign.ai.onReleaseModel?.(async () => {
   if (running) return { busy: true };
-  if (!engineLoaded) return { unloaded: false };
+  if (!engineLoaded) return { unloaded: true };
   await getEngineApi().unload?.();
   engineLoaded = false;
   return { unloaded: true };

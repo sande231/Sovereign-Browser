@@ -10,6 +10,7 @@ const sourceUrl = document.querySelector('#source-url');
 const summaryOutput = document.querySelector('#summary-output');
 
 let sidebarState = null;
+let candidateSetupState = null;
 let engineLoaded = false;
 let modelCached = false;
 let summarizing = false;
@@ -78,6 +79,10 @@ function renderModelInfo() {
   modelName.textContent = model.name;
   modelSize.textContent = model.approximateDownloadSize;
 
+  if (model.optionalVerified) {
+    downloadModelButton.textContent = model.labels[window.SovereignTextModelState.mainAction({ ...candidateSetupState, cached: candidateSetupState?.cached ?? modelCached, loaded: engineLoaded })];
+    downloadModelButton.disabled = engineLoaded; return;
+  }
   if (engineLoaded) {
     downloadModelButton.textContent = 'Model ready';
     downloadModelButton.disabled = true;
@@ -191,7 +196,7 @@ async function refreshModelCacheState() {
     }
 
     modelCached = await engineApi.isModelCached(selectedModelId());
-    modelProgress.textContent = modelCached ? 'Model files found in local cache.' : 'Not downloaded.';
+    modelProgress.textContent = sidebarState?.model?.optionalVerified ? (modelCached ? sidebarState.model.labels.ready : sidebarState.model.labels.absent) : modelCached ? 'Model files found in local cache.' : 'Not downloaded.';
   } catch (error) {
     logAi('cache inspection failed', describeError(error));
     modelCached = false;
@@ -202,31 +207,39 @@ async function refreshModelCacheState() {
 
 async function loadModel() {
   downloadModelButton.disabled = true;
-  modelProgress.textContent = 'Preparing local model...';
+  const labels = sidebarState?.model?.labels;
+  modelProgress.textContent = labels?.loading || 'Preparing local model...';
   const tab = activeTab();
   if (tab) {
-    updateTabState(tab.id, { status: 'loading-model', progress: { text: 'Preparing local model...', progress: null } });
+    updateTabState(tab.id, { status: 'loading-model', progress: { text: labels?.loading || 'Preparing local model...', progress: null } });
   }
 
   try {
     const engineApi = getEngineApi();
-    await engineApi.loadModel(progress => {
+    const outcome = await engineApi.loadModel(progress => {
       const text = progress?.text || 'Downloading/loading model files...';
-      const percent = Number.isFinite(progress?.progress) ? ` ${Math.round(progress.progress * 100)}%` : '';
+      const percent = !labels && Number.isFinite(progress?.progress) ? ` ${Math.round(progress.progress * 100)}%` : '';
       modelProgress.textContent = `${text}${percent}`;
       if (tab) {
         updateTabState(tab.id, { status: 'loading-model', progress: { text, progress: progress?.progress ?? null } });
       }
     }, selectedModelId());
+    if (outcome?.canceled || outcome?.absent) {
+      engineLoaded = false;
+      candidateSetupState = await window.sovereign.modelSetup.getState();
+      modelProgress.textContent = candidateSetupState.text;
+      if (tab) updateTabState(tab.id, { status: 'idle', progress: null, error: '' });
+      render(); return;
+    }
     engineLoaded = true;
     modelCached = true;
-    modelProgress.textContent = 'Local model ready.';
+    modelProgress.textContent = labels?.loaded || 'Local model ready.';
     if (tab) {
       updateTabState(tab.id, { status: 'idle', progress: null, error: '' });
     }
   } catch (error) {
     logAi('model setup failed', describeError(error));
-    modelProgress.textContent = `Local model setup failed: ${error.message}`;
+    modelProgress.textContent = labels ? labels.error.replace('{reason}', error.message) : `Local model setup failed: ${error.message}`;
     if (tab) {
       updateTabState(tab.id, { status: 'error', error: error.message, progress: null });
     }
@@ -342,11 +355,28 @@ async function stopSummary() {
   }
 }
 
-downloadModelButton.addEventListener('click', loadModel);
+downloadModelButton.addEventListener('click', async () => {
+  if (sidebarState?.model?.optionalVerified && candidateSetupState?.status === 'downloading') {
+    await window.sovereign.modelSetup.cancel(); return;
+  }
+  if (sidebarState?.model?.optionalVerified && window.SovereignTextModelState.mainAction({ ...candidateSetupState, cached: candidateSetupState?.cached ?? modelCached }) !== 'loadAction') {
+    try { const state = await window.sovereign.modelSetup.start(); modelProgress.textContent = state.text; } catch (e) { setStatus(e.message); }
+  } else await loadModel();
+});
+window.sovereign.modelSetup.onState(state => {
+  if (window.SovereignTextModelState.candidateTransition(sidebarState?.model, state.model)) {
+    engineLoaded = false; modelCached = false; getEngineApi().unload?.().catch(() => {});
+    sidebarState = { ...sidebarState, model: state.model }; render();
+  }
+  if (state.model?.optionalVerified) { candidateSetupState = state; modelCached = Boolean(state.cached); modelProgress.textContent = state.text; renderModelInfo(); }
+});
 summarizeButton.addEventListener('click', summarizePage);
 stopButton.addEventListener('click', stopSummary);
 
 window.sovereign.ai.onState(state => {
+  if (window.SovereignTextModelState.candidateTransition(sidebarState?.model, state.model)) {
+    engineLoaded = false; modelCached = false; getEngineApi().unload?.().catch(() => {});
+  }
   sidebarState = state;
   render();
 });
@@ -362,7 +392,7 @@ window.sovereign.ai.getState().then(state => {
 // Phase 3c (D9): free the chat model's memory before an image is generated; reloads on demand.
 window.sovereign.ai.onReleaseModel?.(async () => {
   if (summarizing) return { busy: true };
-  if (!engineLoaded) return { unloaded: false };
+  if (!engineLoaded) return { unloaded: true };
   await getEngineApi().unload?.();
   engineLoaded = false;
   modelProgress.textContent = 'Model files found in local cache.';

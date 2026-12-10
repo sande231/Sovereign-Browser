@@ -17,8 +17,8 @@ async function localServer() {
   let connections = 0;
   const server = http.createServer((req, res) => {
     requests.push(req.url);
-    res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Connection': 'close' });
-    res.end('W1 local probe');
+    res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin', 'Connection': 'close', 'Content-Type': 'text/javascript' });
+    res.end(req.url === '/w-import' ? 'export const probe = true;' : 'W1 local probe');
   });
   server.on('connection', socket => {
     connections++;
@@ -53,7 +53,10 @@ async function probe(url) {
   self.addEventListener('securitypolicyviolation', onViolation);
   let result;
   try {
-    if (url.startsWith('ws:')) {
+    if (url.endsWith('/w-import')) {
+      await import(url);
+      result = { rejected: false };
+    } else if (url.startsWith('ws:')) {
       result = await new Promise(resolve => {
         const ws = new WebSocket(url);
         const timer = setTimeout(() => { ws.close(); resolve({ timeout: true }); }, 2000);
@@ -102,11 +105,11 @@ async function main() {
   await page.debugger.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   const receipts = require('../../src/privacy-receipt');
   for (const target of ['worker', 'page']) {
-    for (const kind of ['http', 'https', 'ws', 'tokenless', 'other-page']) {
+    for (const kind of ['http', 'https', 'ws', ...(target === 'worker' ? ['import'] : []), 'tokenless', 'other-page']) {
       const server = await localServer();
       const url = kind === 'tokenless' ? 'sovereign://image-model/unet/model.onnx'
         : kind === 'other-page' ? 'sovereign://settings/'
-          : `${kind}://127.0.0.1:${server.port}/w-${kind}`;
+          : `${kind === 'import' ? 'http' : kind}://127.0.0.1:${server.port}/w-${kind}`;
       const previous = receipts.getReceipts()[0]?.id;
       await pg(`document.body.dataset.imageEngine = JSON.stringify({stepDelayMs: 1500});
         document.querySelector('#image-prompt').value = 'a lighthouse at sunset, watercolour';
@@ -136,10 +139,10 @@ async function main() {
       const count = Number(row?.whatWasSent.match(/generation: (\d+)/)?.[1]);
       assert.ok(Number.isInteger(count), 'receipt contains numeric count');
       const events = cdpEvents.slice(start);
-      const csp = outcome.violations.some(v => v.directive === 'connect-src') || events.some(e =>
+      const csp = outcome.violations.some(v => ['connect-src', 'script-src', 'script-src-elem'].includes(v.directive)) || events.some(e =>
         e.params.blockedReason === 'csp' || (e.params.entry?.source === 'security' && e.params.entry.text.includes(url) && /Content Security Policy/i.test(e.params.entry.text)));
       const seen = server.snapshot();
-      const network = ['http', 'https', 'ws'].includes(kind);
+      const network = ['http', 'https', 'ws', 'import'].includes(kind);
       const blocked = outcome.rejected && !outcome.timeout && csp && seen.connections === 0;
       const counted = seen.connections > 0 && count >= 1;
       const passed = network ? (control ? counted : blocked || counted)
@@ -150,9 +153,9 @@ async function main() {
       await server.close();
     }
   }
-  const gaps = results.filter(r => ['http', 'https', 'ws'].includes(r.kind) && r.server.connections > 0 && !r.counted);
+  const gaps = results.filter(r => ['http', 'https', 'ws', 'import'].includes(r.kind) && r.server.connections > 0 && !r.counted);
   console.log('W1_RESULT ' + JSON.stringify({ control, gaps: gaps.map(r => `${r.target}/${r.kind}`), passed: results.every(r => r.passed) }));
-  if (control) assert.ok(results.filter(r => ['http', 'https', 'ws'].includes(r.kind)).every(r => r.server.connections > 0), 'control must reach server for every network probe');
+  if (control) assert.ok(results.filter(r => ['http', 'https', 'ws', 'import'].includes(r.kind)).every(r => r.server.connections > 0), 'control must reach server for every network probe');
   assert.equal(gaps.length, 0, 'RECEIPT_GAP: server saw an uncounted image request');
   assert.ok(results.every(r => r.passed), 'every probe blocked or counted; local routes refused');
 }

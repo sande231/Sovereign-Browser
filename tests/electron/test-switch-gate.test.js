@@ -41,6 +41,7 @@ async function run(extraEnv, args, expected, exitCode, quiet = false) {
   }
 }
 async function main() {
+  await run({ SOVEREIGN_TEST_TEXT_MANIFEST: '/tmp/evil-text-manifest.json' }, [], [/ignored/i, /SOVEREIGN_TEST_TEXT_MANIFEST/]);
   await run({ SOVEREIGN_PERMISSION_TEST_ANSWER: 'allow', SOVEREIGN_TEST_DNS: '{}' }, [], [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_PERMISSION_TEST_ANSWER/, /SOVEREIGN_TEST_DNS/]);
   // Phase 3b: both image-model switches are reported as ignored under npm start.
   await run({ SOVEREIGN_TEST_IMAGE_MANIFEST: '/tmp/evil-manifest.json', SOVEREIGN_TEST_FREE_BYTES: '1' }, [], [/\[Sovereign\]/, /ignored/i, /SOVEREIGN_TEST_IMAGE_MANIFEST/, /SOVEREIGN_TEST_FREE_BYTES/]);

@@ -69,6 +69,27 @@ const { safeFetch, checkHopUrl, resolvePublicAddresses } = require('./safe-fetch
 const imageModelDownload = require('./image-model-download');
 const { IMAGE_MODEL, IMAGE_SAFETY_MODEL, SAFETY_ROUTE_PREFIX, validateManifest: validateImageModelManifest, requiredFreeBytes: imageModelRequiredFreeBytes } = require('./image-model-manifest');
 const { createImageModelTokens } = require('./image-model-token');
+const textManifest = require('./text-model-manifest');
+const { mainAction: textModelAction, isCanceled: isTextModelCanceled } = require('./text-model-state');
+const { TEXT: TEXT_MODEL_STRINGS, text: textModelText } = require('./text-model-strings');
+const { createTextModelService } = require('./text-model-service');
+const textFixturePath = hook('SOVEREIGN_TEST_TEXT_MANIFEST');
+const activeTextManifest = textFixturePath ? textManifest.validateManifest(JSON.parse(fs.readFileSync(textFixturePath, 'utf8'))) : textManifest.TEXT_MODEL;
+if (activeTextManifest) textManifest.validateManifest(activeTextManifest);
+let textModelService = null;
+function selectedTextModel() { return activeAiModel().id === textManifest.MODEL_ID; }
+function optionalTextService() {
+  if (!activeTextManifest) throw new Error(TEXT_MODEL_STRINGS.loadFailed);
+  if (!textModelService) textModelService = createTextModelService({
+    manifest: activeTextManifest, rootDir: path.join(app.getPath('userData'), 'text-models'),
+    fetchFile: (url, options) => gatedSafeFetch(url, options).then(r => r.response),
+    freeBytes: imageModelFreeBytes, isOffline: () => networkMode.isOffline(),
+    receipt: ({ checking = false } = {}) => { const r = privacyReceipts.createReceipt({ type: checking ? 'text-model-check' : 'text-model-setup', label: checking ? TEXT_MODEL_STRINGS.verifying : TEXT_MODEL_STRINGS.purpose, query: '' }); return row => privacyReceipts.addEntry(r.id, row); },
+    onState: patch => { if (selectedTextModel()) updateModelSetupState(patch); }
+  });
+  return textModelService;
+}
+
 // Phase 3e (F12, F13): image generation is on in the normal app. It still refuses until both pinned
 // models (SD-Turbo and the safety check) are downloaded and verified. The engine's test knobs
 // (data-image-engine) are passed to the worker only when this gated test switch is set; under
@@ -221,6 +242,7 @@ protocol.registerSchemesAsPrivileged([
 
 const DEFAULT_AI_MODEL_ID = 'Llama-3.2-1B-Instruct-q4f16_1-MLC';
 const AI_MODELS = [
+  // A null production manifest keeps the candidate hidden, including on fresh profiles.
   {
     id: DEFAULT_AI_MODEL_ID,
     name: 'Llama 3.2 1B Instruct q4f16_1',
@@ -240,6 +262,8 @@ const AI_MODELS = [
     status: 'Optional candidate; not auto-downloaded until selected'
   }
 ];
+
+if (activeTextManifest) AI_MODELS.push(textManifest.registration(activeTextManifest));
 
 let nextWindowId = 1;
 let nextTabId = 1;
@@ -521,6 +545,7 @@ function setupInternalProtocol() {
     const host = parsed.hostname;
     if (IMAGE_HOSTS.has(host) !== (scope === 'image')) return new Response('Sovereign page not found', { status: 404 });
     if (host === 'image-model') return serveImageModelFile(request, parsed);
+    if (host === 'text-model') return activeTextManifest ? optionalTextService().serve(request) : new Response(null, { status: 404 });
     let pathname;
     try { pathname = decodeURIComponent(parsed.pathname || '/'); } catch { return new Response('Bad Sovereign URL', { status: 400 }); }
     const staticPath = pathname === '/' || pathname === ''
@@ -593,8 +618,8 @@ async function serveImagePageFile(filePath) {
 // only after this session's integrity check (B1) passed, only while an image tab is open, and only
 // to the image page: each URL must carry a one-time token for that one file, which
 // image-engine:prepare (an IPC only the image tab may call) gave out for this generation (see
-// image-model-token.js). Electron passes no Origin or referrer to protocol handlers and worker
-// requests skip webRequest, so the token is what ties a request to the page.
+// image-model-token.js). Electron passes no Origin or referrer to custom protocol handlers, so the token ties
+// a request to the page. Worker HTTP(S) and WebSocket requests do pass the request filter (W1).
 // Local files only: no net request, no safeFetch, no http(s).
 async function serveImageModelFile(request, parsed) {
   const [, token = '', ...rest] = String(parsed.pathname || '').split('/');
@@ -929,9 +954,10 @@ function aiSettingsSnapshot() {
 function modelSetupSnapshot() {
   return {
     ...modelSetupState,
+    ...(selectedTextModel() ? { action: textModelAction(modelSetupState) } : {}),
     model: activeAiModel(),
     models: AI_MODELS,
-    settings: aiSettingsSnapshot(),
+    settings: { ...aiSettingsSnapshot(), autoDownloadModel: !selectedTextModel() && aiSettings.autoDownloadModel !== false },
     note: 'AI setup downloads the configured local model files. Answers and summaries run locally after setup; browsing itself still uses the network.'
   };
 }
@@ -952,12 +978,13 @@ function sanitizeModelSetupPatch(patch = {}) {
   return {
     status,
     cached,
+    ...(selectedTextModel() ? { errorCode: typeof input.errorCode === 'string' ? input.errorCode : (modelSetupState.errorCode || '') } : {}),
     offline: networkMode.isOffline(),
     offlineBlocked,
     loaded: typeof input.loaded === 'boolean' ? input.loaded : modelSetupState.loaded,
     progress,
     text: offlineBlocked && status === 'idle'
-      ? MODEL_OFFLINE_MESSAGE
+      ? (selectedTextModel() ? textModelText('offline', { size: Math.ceil(textManifest.totalBytes(activeTextManifest) / 1e6) }) : MODEL_OFFLINE_MESSAGE)
       : typeof input.text === 'string'
         ? input.text.slice(0, 360)
         : modelSetupState.text === MODEL_OFFLINE_MESSAGE ? 'Local model files are not downloaded yet.' : modelSetupState.text,
@@ -1103,6 +1130,10 @@ function shouldAutoStartModelSetup() {
 }
 
 function ensureModelSetupService(options = {}) {
+  if (selectedTextModel()) {
+    optionalTextService().check().catch(() => updateModelSetupState({ status: 'error', text: TEXT_MODEL_STRINGS.loadFailed }));
+    return modelSetupSnapshot();
+  }
   const forceStart = Boolean(options.forceStart);
   // While Offline only the local cache check runs; nothing is downloaded.
   const autoStart = !networkMode.isOffline() && (forceStart || (options.autoStart !== false && shouldAutoStartModelSetup()));
@@ -1135,6 +1166,7 @@ function ensureModelSetupService(options = {}) {
 }
 
 function cancelModelSetup(reason = 'AI model setup canceled.') {
+  if (selectedTextModel()) { optionalTextService().cancel(reason === MODEL_OFFLINE_PAUSED_MESSAGE ? reason : TEXT_MODEL_STRINGS.paused); return modelSetupSnapshot(); }
   aiSettings.setupCanceled = true;
   savePreferences();
   destroyModelSetupWindow();
@@ -1793,6 +1825,8 @@ function updateAiSettings(patch = {}) {
   if (typeof input.selectedModelId === 'string') {
     const selected = AI_MODELS.find(model => model.id === input.selectedModelId);
     if (selected && selected.id !== activeAiModel().id) {
+      textModelService?.cancel();
+      textModelService?.revoke();
       aiSettings.selectedModelId = selected.id;
       aiSettings.setupCanceled = false;
       destroyModelSetupWindow();
@@ -1801,7 +1835,7 @@ function updateAiSettings(patch = {}) {
         cached: false,
         loaded: false,
         progress: null,
-        text: 'Model changed. Cache has not been checked yet.',
+        text: selectedTextModel() ? TEXT_MODEL_STRINGS.absent : 'Model changed. Cache has not been checked yet.',
         error: '',
         canCancel: false,
         canRetry: true,
@@ -5164,6 +5198,7 @@ async function setNetworkMode(next, { choice = true, requireConfirm = false, con
       // A check that later starts downloading is caught in the worker-state handler.
       if (modelSetupState.status === 'downloading') cancelModelSetup(MODEL_OFFLINE_PAUSED_MESSAGE);
       cancelImageModelDownload(new imageModelDownload.ImageModelError('offline', IMAGE_MODEL_OFFLINE_MESSAGE));
+      textModelService?.cancel(MODEL_OFFLINE_PAUSED_MESSAGE);
       pauseDownloadsForOffline();
     } else {
       for (const id of offlinePausedDownloads) {
@@ -5421,6 +5456,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  textModelService?.cancel();
   if (!hasSingleInstanceLock) return;
   isAppQuitting = true;
   if (saveSessionTimer) {
@@ -5731,7 +5767,41 @@ handleTrusted('privacy:export-receipts', {}, async event => {
 
 handleTrusted('model-setup:get-state', {}, () => modelSetupSnapshot());
 
-handleTrusted('model-setup:start', {}, () => ensureModelSetupService({ forceStart: true }));
+handleTrusted('model-setup:start', {}, async (_event, options = {}) => {
+  if (!selectedTextModel()) return ensureModelSetupService({ forceStart: true });
+  if (options.userInitiated !== true) return modelSetupSnapshot();
+  if (networkMode.isOffline()) { await optionalTextService().start(); return modelSetupSnapshot(); }
+  const model = activeAiModel();
+  const decision = await dialog.showMessageBox({ type: 'question', message: textModelText('confirm', { 'model name': TEXT_MODEL_STRINGS.name, size: Math.ceil(textManifest.totalBytes(activeTextManifest) / 1e6), host: new URL(activeTextManifest.baseUrl).host }), buttons: [TEXT_MODEL_STRINGS.download, TEXT_MODEL_STRINGS.cancel], defaultId: 1, cancelId: 1 });
+  if (decision.response === 0 && activeAiModel().id === model.id) optionalTextService().start().catch(() => {});
+  return modelSetupSnapshot();
+});
+const textOwners = new WeakSet();
+handleTrusted('text-model:prepare', { roles: ['sidebar', 'setup', 'tab'] }, async event => {
+  const sender = describeSender(event);
+  if ((sender.role === 'tab' && sender.tabKind !== 'ask') || !selectedTextModel()) return { error: TEXT_MODEL_STRINGS.loadFailed };
+  if (!textOwners.has(event.sender)) {
+    textOwners.add(event.sender);
+    event.sender.once('destroyed', () => textModelService?.revoke(event.sender.id));
+    event.sender.on('did-start-navigation', (_e, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) textModelService?.revoke(event.sender.id); });
+  }
+  try { return { record: await optionalTextService().prepare(event.sender.id) }; }
+  catch (e) { return isTextModelCanceled(e) ? { canceled: true } : { error: e.message, code: e.code }; }
+});
+handleTrusted('text-model:cached', { roles: ['sidebar', 'setup', 'tab'] }, event => {
+  const sender = describeSender(event);
+  if (sender.role === 'tab' && !['ask', 'settings'].includes(sender.tabKind)) return false;
+  return selectedTextModel() ? optionalTextService().check() : false;
+});
+handleTrusted('text-model:selected', { roles: ['sidebar', 'setup', 'tab'] }, () => activeAiModel().id);
+handleTrusted('text-model:release', { roles: ['sidebar', 'setup', 'tab'] }, event => { textModelService?.revoke(event.sender.id); return true; });
+handleTrusted('text-model:delete', { tabKinds: ['settings'] }, async () => {
+  if (!selectedTextModel()) return false;
+  const count = chatModelContents().length;
+  const released = await releaseChatModels();
+  if (released.busy || released.unloaded !== count) throw new Error(TEXT_MODEL_STRINGS.loadFailed);
+  return optionalTextService().remove();
+});
 
 // Phase 3b: image model card in Settings. Start only from the Settings tab (a click).
 handleTrusted('image-model:get-state', { tabKinds: ['settings'] }, () => refreshImageModelState());
