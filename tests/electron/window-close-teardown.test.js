@@ -28,6 +28,7 @@ const uncaught = [];
 process.on('uncaughtException', error => {
   uncaught.push(error);
   console.error('Uncaught exception in the main process:', error);
+  app.exit(1);
 });
 
 function delay(ms) {
@@ -55,13 +56,21 @@ function contentsByUrl(part) {
 }
 
 async function main() {
-  require('../../src/main.js');
+  const { getTeardownTestState } = require('../../src/main.js');
   await app.whenReady();
 
   const chrome = await waitFor(() => contentsByUrl('index.html'));
   const home = await waitFor(() => contentsByUrl('sovereign://newtab'));
+  const homeTabId = await chrome.executeJavaScript(
+    'window.sovereign.getState().then(state => state.tabs.find(tab => tab.kind === "home").id)', true);
+  if (!getTeardownTestState().tabs.some(tab => tab.tabId === homeTabId && tab.hasContents)) {
+    throw new Error('Expected the home tab to have contents before destruction.');
+  }
   await chrome.executeJavaScript('window.sovereign.openDownloads()', true);
-  await waitFor(() => contentsByUrl('sovereign://downloads/'));
+  await waitFor(() => {
+    const downloads = contentsByUrl('sovereign://downloads/');
+    return downloads && !downloads.isLoading();
+  });
 
   // Destroy the (now inactive) home tab's webContents directly; the tab itself stays in the window.
   const homeId = home.id;
@@ -69,9 +78,9 @@ async function main() {
     home.once('destroyed', resolve);
     home.destroy();
   });
-  // A task or so later the tab's WebContentsView drops the destroyed contents (its webContents
-  // becomes undefined). Wait well past that, so the window closes with the tab in that state.
-  await delay(300);
+  // Observe the native view dropping its destroyed page, rather than guessing a delay.
+  await waitFor(() => getTeardownTestState().tabs.some(tab =>
+    tab.tabId === homeTabId && !tab.hasContents));
 
   const windows = BaseWindow.getAllWindows().filter(win => !win.isDestroyed() && win.isVisible());
   if (windows.length !== 1) {
@@ -90,7 +99,6 @@ async function main() {
   });
   windows[0].close();
   await waitFor(() => closed || uncaught.length > 0, 10000);
-  await delay(300);
   if (uncaught.length > 0) {
     throw new Error(`Closing the window threw in the main process: ${uncaught[0]?.message || uncaught[0]}`);
   }
