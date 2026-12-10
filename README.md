@@ -211,11 +211,11 @@ The Electron suites open real app windows with a throwaway profile. `test:electr
 
 ## Status and roadmap
 
-**Done:** Phase 0 (browser, local AI, receipt), Phase 1 (Offline mode, sensitive-topic guard), Phase 2 (local knowledge with Kiwix, answer trust labels), Phase 3 (local image generation). Fresh privacy audits of the current build (Online, Offline, sensitive chat, Kiwix, and image generation Online and Offline) are done ([docs/audits/](docs/audits/)). Still pending: tests with the full Set A collections.
+**Done:** Phase 0 (browser, local AI, receipt), Phase 1 (Offline mode, sensitive-topic guard), Phase 2 (local knowledge with Kiwix, answer trust labels), Phase 3 (local image generation), Phase 4 (fine-tuning experiment, negative result; see below). Fresh privacy audits of the current build (Online, Offline, sensitive chat, Kiwix, and image generation Online and Offline) are done ([docs/audits/](docs/audits/)). Still pending: tests with the full Set A collections.
 
 - **Phase 3:** local image generation, done; image audits passed 2026-12-08 (see [Local image generation](#local-image-generation-c24c32) and [docs/audits/](docs/audits/)). Making one image uses up to about 7 GiB of memory for the app (6.25–6.96 GiB measured on a 16 GB Mac with Chrome and VS Code open; tested only on that Mac). The app refuses to start an image when less than 5 GiB is free (3.5 GiB once the image model is loaded).
-- **Phase 4:** fine-tuning experiment complete; no candidate met the pre-registered criteria; the optional-model feature is built and ready for a future model. The app still uses the standard Llama 3.2 1B model. A dataset-collection mode exists in this repository (`src/dataset-collection.js`).
-- **Phase 5:** claim-level faithfulness evaluation, multi-seed runs, repeated privacy audits on more machines and networks, and a paper submission.
+- **Phase 4:** fine-tuning experiment complete; no candidate met the pre-registered criteria; the optional-model feature is built and ready for a future model. The app still uses the standard Llama 3.2 1B model. A dataset-collection mode exists in this repository (`src/dataset-collection.js`). Results and method: the paper draft, §4.6, in [docs/paper/](docs/paper/).
+- **Phase 5:** claim-level faithfulness evaluation, multi-seed runs, repeated privacy audits on more machines and networks, and a paper submission. A paper draft (not submitted) is in [docs/paper/](docs/paper/).
 
 ## Licence and credits
 

@@ -12191,3 +12191,14 @@ Report: ~/sov-plans/phase4/postmerge-codex-review.md. It covers main 1032f1b. Re
   - §4.2: "elimination runs showed that the crash needs that window" became "a small set of elimination runs (3 per variant) pointed to that window";
   - §6 item 4: the teardown follow-up is described as an approved plan being built, not "drafted but not approved".
 - Staged for the paper PR on phase-5/paper-draft (fast-forwarded to main 1032f1b): docs/paper/paper.md, phase4-methods-draft.md, phase4-provenance.md, README.md, plus docs/HANDOFF.md, because the paper cites its Phase 4 sections (copied from ~/Sovereign-Browser's working copy). Not staged: docs/paper/director-report-draft.md (sent separately, not part of the paper). After the merge, Claude restores ~/Sovereign-Browser's local HANDOFF (identical) so that `git pull` is clean.
+
+### Final README check (2026-12-10 15:40, Claude)
+- Paper PR #27 merged (main 0570cc8). ~/Sovereign-Browser's local HANDOFF was byte-identical to the merged one and was discarded, so `git pull` is clean.
+- README checked against origin/main 0570cc8:
+  - All relative links and section anchors resolve. All 8 screenshot files exist (docs/images/01–09).
+  - Week 2 added only hidden settings elements and script includes (src/settings.html, ask.html, sidebar.html), so the screenshots aren't affected by it. The screenshots date from 2026-11-24, before the 2026-12-03 Phase 2.5 UI changes: Sandeep confirms visually during the manual test whether 07-source-excerpts still matches.
+  - The Phase 4 line keeps Sandeep's approved wording. Evidence C20 matches it.
+- Edits (branch docs/readme-final, from origin/main):
+  - "Done" now lists Phase 4 (fine-tuning experiment, negative result).
+  - The Phase 4 line now links the paper draft §4.6 in docs/paper/.
+  - The Phase 5 line notes that a paper draft (not submitted) is in docs/paper/.
