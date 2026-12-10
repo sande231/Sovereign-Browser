@@ -84,7 +84,7 @@ function abortable(operation, signal) {
   });
 }
 
-async function safeFetch(url, { method = 'GET', headers = {}, signal, timeoutMs = 12000, maxRedirects = 5, resolve, ca, onHop, transport = nodeTransport } = {}) {
+async function safeFetch(url, { method = 'GET', headers = {}, signal, timeoutMs = 12000, maxRedirects = 5, resolve, ca, onHop, beforeHop, transport = nodeTransport } = {}) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
@@ -99,6 +99,7 @@ async function safeFetch(url, { method = 'GET', headers = {}, signal, timeoutMs 
       const parsed = checkHopUrl(current, { previousUrl });
       parsed.hash = '';
       current = parsed.href;
+      beforeHop?.({ url: current, index: hop });
       const records = await abortable(() => resolvePublicAddresses(parsed.hostname, resolve), controller.signal);
       const lookup = (_host, options, callback) => {
         if (typeof options === 'function') { callback = options; options = {}; }

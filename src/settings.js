@@ -58,6 +58,8 @@ function renderModelOptions(state = {}) {
 }
 
 function renderSelectedModelDetails(model = {}) {
+  const attribution = document.querySelector('#text-model-attribution');
+  attribution.hidden = !model.attribution; attribution.textContent = model.attribution || '';
   const parts = [
     model.status,
     model.approximateDownloadSize,
@@ -68,6 +70,7 @@ function renderSelectedModelDetails(model = {}) {
 }
 
 function setupText(state = {}) {
+  if (state.model?.optionalVerified) return state.text;
   if (state.status === 'downloading') {
     const percent = Number(state.progress?.progress);
     const suffix = Number.isFinite(percent) ? ` (${Math.round(percent * 100)}%)` : '';
@@ -89,10 +92,17 @@ function setupText(state = {}) {
 }
 
 function renderAiSettings(ai = {}, setup = {}) {
-  autoModel.checked = ai.autoDownloadModel !== false;
+  autoModel.checked = !setup.model?.optionalVerified && ai.autoDownloadModel !== false;
+  autoModel.disabled = Boolean(setup.model?.optionalVerified);
+  const labels = setup.model?.labels;
+  startModelButton.textContent = labels ? labels[window.SovereignTextModelState.mainAction(setup)] : 'Start setup';
+  cancelModelButton.textContent = labels?.cancel || 'Cancel setup';
+  for (const [id, key] of [['text-model-check', 'checkAction'], ['text-model-remove', 'removeAction']]) {
+    const button = document.getElementById(id); button.hidden = !labels; button.textContent = labels?.[key] || ''; button.disabled = setup.status === 'downloading';
+  }
   saveChats.checked = Boolean(ai.saveChatsOnDevice);
   modelStatus.textContent = setupText(setup);
-  startModelButton.disabled = setup.status === 'checking' || setup.status === 'downloading' || setup.status === 'ready';
+  startModelButton.disabled = setup.status === 'checking' || setup.status === 'ready' || (!labels && setup.status === 'downloading');
   cancelModelButton.disabled = setup.status !== 'downloading';
 }
 
@@ -204,9 +214,11 @@ modelSelect.addEventListener('change', async () => {
 startModelButton.addEventListener('click', async () => {
   startModelButton.disabled = true;
   try {
-    const setup = await window.sovereign.modelSetup.start();
+    const before = await window.sovereign.modelSetup.getState();
+    const setup = before.model?.optionalVerified && before.status === 'downloading'
+      ? await window.sovereign.modelSetup.cancel() : await window.sovereign.modelSetup.start();
     renderAiSettings(setup.settings, setup);
-    setStatus('AI model setup started.');
+    setStatus(setup.model?.optionalVerified ? setup.text : 'AI model setup started.');
   } catch (error) {
     setStatus(error.message, true);
   } finally {
@@ -222,7 +234,7 @@ cancelModelButton.addEventListener('click', async () => {
   try {
     const setup = await window.sovereign.modelSetup.cancel();
     renderAiSettings(setup.settings, setup);
-    setStatus('AI model setup canceled.');
+    setStatus(setup.model?.optionalVerified ? setup.text : 'AI model setup canceled.');
   } catch (error) {
     setStatus(error.message, true);
   } finally {
@@ -494,3 +506,9 @@ document.querySelector('#image-model-copy-aup').addEventListener('click', async 
   try { await window.sovereign.copyText(imageModelAup.value); setStatus('Acceptable Use Policy address copied.'); }
   catch { imageModelAup.select(); }
 });
+
+for (const [id, action] of [['text-model-check', 'cached'], ['text-model-remove', 'remove']]) {
+  document.getElementById(id).addEventListener('click', async () => {
+    try { await window.sovereign.textModel[action](); } catch (error) { setStatus(error.message, true); }
+  });
+}

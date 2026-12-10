@@ -179,7 +179,7 @@ contextBridge.exposeInMainWorld('sovereign', {
   },
   modelSetup: {
     getState: () => ipcRenderer.invoke('model-setup:get-state'),
-    start: () => ipcRenderer.invoke('model-setup:start'),
+    start: (options = { userInitiated: true }) => ipcRenderer.invoke('model-setup:start', options),
     cancel: () => ipcRenderer.invoke('model-setup:cancel'),
     updateSettings: patch => ipcRenderer.invoke('model-setup:update-settings', patch),
     onState: callback => {
@@ -187,6 +187,13 @@ contextBridge.exposeInMainWorld('sovereign', {
       ipcRenderer.on('model-setup:state', listener);
       return () => ipcRenderer.removeListener('model-setup:state', listener);
     }
+  },
+  textModel: {
+    selected: () => ipcRenderer.invoke('text-model:selected'),
+    prepare: () => ipcRenderer.invoke('text-model:prepare'),
+    cached: () => ipcRenderer.invoke('text-model:cached'),
+    release: () => ipcRenderer.invoke('text-model:release'),
+    remove: () => ipcRenderer.invoke('text-model:delete')
   },
   modelSetupWorker: {
     ready: () => ipcRenderer.send('model-setup:worker-ready'),

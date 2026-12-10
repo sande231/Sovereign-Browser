@@ -1,7 +1,7 @@
 'use strict';
 // Phase 3c (C7): one-time tokens for the read-only sovereign://image-model/ route.
-// Electron passes no Origin or referrer to protocol handlers, and worker requests skip webRequest,
-// so a token is what ties a request to the image page. Each token is:
+// Electron passes no Origin or referrer to custom protocol handlers, so a token ties a request
+// to the image page. Worker HTTP(S) and WebSocket requests pass the request filter (W1). Each token is:
 //   - random: 128 bits from the OS CSPRNG;
 //   - single-use: redeemed (deleted) on the first request that presents it, even if that request
 //     is refused, so a token can never be replayed or used to probe paths;

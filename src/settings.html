@@ -95,6 +95,7 @@
         <label class="settings-label" for="settings-model-select">AI model</label>
         <select id="settings-model-select" class="settings-select"></select>
         <p class="settings-help" id="settings-model-details">The current model remains available. Selecting a larger model does not download it until setup starts.</p>
+        <p class="settings-help" id="text-model-attribution" hidden></p>
         <label class="settings-check settings-check-spaced">
           <input id="settings-save-chats" type="checkbox">
           <span>Save chats on this device</span>
@@ -121,6 +122,8 @@
         </dl>
         <div class="settings-inline-actions">
           <button class="secondary-action" id="settings-start-model" type="button">Start setup</button>
+          <button class="secondary-action" id="text-model-check" type="button" hidden></button>
+          <button class="secondary-action" id="text-model-remove" type="button" hidden></button>
           <button class="secondary-action" id="settings-cancel-model" type="button">Cancel setup</button>
         </div>
         <p class="settings-help">Observed bottleneck so far: the small local model sometimes ignores citation instructions or emits invalid citation numbers. Sovereign validates the output and falls back to source excerpts when needed. A later model upgrade should be evaluated with measured citation reliability, latency, and memory use before changing models.</p>
@@ -178,6 +181,7 @@
       <div class="search-status" id="settings-status" role="status" aria-live="polite"></div>
     </main>
 
+    <script src="./text-model-state.js"></script>
     <script src="./settings.js"></script>
   </body>
 </html>

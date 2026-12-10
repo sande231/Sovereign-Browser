@@ -102,7 +102,7 @@ function renderPrivacyReceipt(receipt) {
     host.textContent = entry.host || 'unknown';
     const sent = document.createElement('td');
     // Outcome is "sent" or "attempted, failed: …"; failed attempts stay visible.
-    sent.textContent = (entry.whatWasSent || 'request metadata only') + (entry.outcome ? ` – ${entry.outcome}` : '');
+    sent.textContent = (entry.purpose ? entry.purpose + ': ' : '') + (entry.whatWasSent || 'request metadata only') + (entry.outcome ? ` – ${entry.outcome}` : '');
     row.append(category, host, sent);
     privacyReceiptRows.append(row);
   }

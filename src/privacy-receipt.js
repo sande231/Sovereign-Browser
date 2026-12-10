@@ -307,6 +307,7 @@ function addEntry(receiptId, details = {}) {
   const entry = {
     timestamp: timestamp(),
     category,
+    ...(category === 'model-download' && details.purpose ? { purpose: safeString(details.purpose, 120) } : {}),
     method: safeString(details.method || 'GET', 12).toUpperCase() || 'GET',
     host: localKnowledge ? 'local (Kiwix, 127.0.0.1)' : ['local-check', 'on-device'].includes(category) ? ROW_HOST : hostFromUrl(url),
     ...(category === 'local-knowledge' ? { localKnowledge } : {}),
