@@ -12009,3 +12009,185 @@ Commit `17029f2` (= 3e), clean tree apart from the audit files. Steps: `~/sov-pl
 - **Later, with the next `src/` change, not now:**
   - fix the outdated `src/main.js` comment saying worker requests skip the request filter (for http(s)/ws they don't; protocol handlers still get no Origin);
   - add the missing module-import probe (`import('http://…')`) to `tests/electron/image-worker-net.test.js`.
+
+### Phase 4 week 2 PLAN (Codex, recorded by Claude, 2026-12-09): verified optional fine-tuned model. NOT APPROVED
+- **Plan file:** `~/sov-plans/phase4/week2-plan.md`, outside the repo (the task asked for `week2-plan-codex.md`). It covers a SHA-256 check before WebLLM loads `Llama-3.2-1B-Instruct-Sovereign-Cite-q4f16_1-MLC`, with that model registered as optional, plus receipt and Offline behaviour, tests, risks and 10 decisions.
+- **Status:** Sandeep decides after the E1 results. Week 2 starts only if a candidate meets the §6a done criteria. Gate D applies; nothing is built.
+- **Claude REVIEW (2026-12-09):** the WebLLM claims check out against installed 0.2.85:
+  - `cleanModelUrl` adds `resolve/main/` unless `/resolve/<rev>/` is present (index.js:10003);
+  - the built-in integrity check covers the config (:13042), the WASM `model_lib` (:13069) and the tokenizer (:12568), not the weight shards.
+- **Points for the decisions:**
+  - per-load cache namespaces re-copy about 700 MB into IndexedDB on every load (needs measuring);
+  - receipt continuation would change the Privacy Receipt for everything, so keep it to the candidate's downloads or skip it if the row count fits in 120;
+  - new test switches must go in `TEST_SWITCHES` and `test-switch-gate`;
+  - use WebLLM's own `integrity` field as well;
+  - amend or confirm the §6a 59-vs-60 rule BEFORE E1 is scored.
+- **Week-2 plan conditions for approval (Sandeep, 2026-12-09); still NOT APPROVED, deferred until after E1:**
+  - #1: measure load time and disk use at the compatibility checkpoint; stop if first-load or cached-reload is more than 10% slower than base.
+  - #2: also use WebLLM's `integrity` field.
+  - #3: stop and revise if cache isolation can't be proven.
+  - #5: no receipt continuation unless a real download overflows; add a row-count test.
+  - #7: the receipt purpose text is part of gate E.
+  - New test switches go in `TEST_SWITCHES`, with a `test-switch-gate` case.
+  - Codex is asked to add these to `week2-plan.md` as a revision, plan only.
+- **§6a amended (Sandeep), recorded 2026-12-09 18:02 EST, before any E1 scoring:** the test set is at least 58 rows (final: 59).
+
+### Phase 4 week 2 PLAN: APPROVED with conditions (Sandeep, recorded by Claude, 2026-12-09 18:23 EST)
+- **Approved:** Codex's revised week-2 plan (`~/sov-plans/phase4/week2-plan.md`) with all of Claude's review conditions (#1 load-time/disk measurement and the 10% stop, #2 WebLLM `integrity` plus shard hashes, #3 stop if cache isolation can't be proven, #5 no receipt continuation unless a real download overflows, plus a row-count test, #7 receipt purpose text goes through gate E, new test switches in `TEST_SWITCHES` with a test-switch-gate case). Decision 9 is resolved by the §6a amendment (test set ≥ 58, final 59).
+- **Gates approved:** A (pinned MLC tools), B (conversion downloads), F (Electron/GPU sessions under `~/sov-plans/heavy.lock`). Hugging Face upload of the converted candidate, private repo first, pinned with SHA256SUMS.
+- **Still Sandeep's:** gate E text, licence/NOTICE text, which candidate ships, public release of the repo, every DONE.
+- **Deadline:** Sunday 2026-12-13. Codex builds on its own branch and worktree. Code and unit tests first; Electron suites only when the lock is free. No commits, pushes or HANDOFF edits by Codex; Claude reviews before anything is staged.
+- **Gate E text APPROVED (Sandeep, 2026-12-09 19:02 EST):** the exact strings are in `~/sov-plans/phase4/GATE-E-approved.md`. Codex replaces the `GATE-E: pending Sandeep` placeholders with exactly that text; Sandeep reviews it in the app during the manual tests.
+- **E1 run 6 (preliminary, 1 training seed): FAILS §6a** on criteria 1 and 4. Details in `~/sov-plans/phase4/eval/run6/e1-report.md`.
+- **Phase 4 E1 superseded (Sandeep, 2026-12-09 19:41 EST):** the run 6 training data and E1 prompts carried a date header the app never sends. App-form runs 9–11 (seeds 42–44) are running, with the checkpoint chosen on validation only (over-refusal first, then written answers). A new E1 runs in the app's form for base and all three: the test set's second use. Criterion 1 stays as approved. The rules are in the plan, fixed before the runs started.
+
+### Phase 4 week 2 CHANGES (Codex, recorded by Claude) and REVIEW (Claude), 2026-12-09 23:55 EST. NOT DONE
+- **CHANGES (Codex, report `~/sov-plans/phase4/week2-build-report.md`):** worktree `~/Sovereign-Browser-week2`, branch `feat/phase4-optional-model`, from main f6cec40, nothing staged or committed.
+  - 18 files changed (+681 −84) and 15 new: `src/text-model-{strings,manifest,download,files,route,service}.js`, `src/ai/text-model-cache.js`, five Node suites, two Electron fixture suites.
+  - Production `TEXT_MODEL` is null, so the candidate stays hidden.
+  - The W1 comments are fixed, and the module-import probe is added to `image-worker-net`.
+  - Dependencies were APFS-cloned from main's `node_modules` (no `npm ci`, no downloads).
+- **REVIEW (Claude):**
+  - `npm run check` re-run by Claude in the worktree: exit 0.
+  - All 32 approved gate E strings match `GATE-E-approved.md` character for character (checked by script).
+  - README "Built with Llama." is at README.md:224, after the licence paragraph.
+  - The largest upstream shard is 131,334,144 B, under the new 128 MiB per-file cap; this clears that item.
+- **Open points (fix before staging):**
+  1. **Three pending action labels** (`loadAction`, `checkAction`, `removeAction`) are awaiting Sandeep.
+  2. **The approved error texts say "Click Retry / Resume / Repair", but no button has those names.** The candidate's main button reads "Download". Proposal: name the button by state, using the words from the approved texts. This needs Sandeep's approval.
+  3. **Download-format errors show the load-failure text.** Download errors of code `bad-response` (wrong size, compressed reply, wrong range) currently show "The fine-tuned model couldn't load…". Map them to the approved `incomplete` text.
+  4. **Cancelling a load shows the corrupt-file text.** A load cancelled by navigation or a model switch shows "A downloaded model file has changed on disk…"; it should say nothing or show `paused`.
+  5. **`onReleaseModel` now returns `unloaded: true` when nothing was loaded** (ask.js, sidebar.js). This changes the count returned to image generation. No consumer reads it today; acceptable if image-page and image-live pass.
+  6. **The disk check also reserves a full extra model copy** (remaining + 1.5 GB + model size), not the approved image-download threshold. This is Sandeep's decision.
+  7. **Every load re-hashes all files twice and copies about 700 MB into IndexedDB under a fresh URL** (then deletes it). This is the main risk to condition #1 (10% load-time stop); measure first at the checkpoint.
+- **Electron:** Claude runs all `test:electron:*` suites except media-chat-live, under the lock, after the app-form E1 pipeline exits (script `~/sov-plans/phase4/runs/week2_electron.sh`; evidence in `~/sov-plans/phase4/week2-evidence/electron-*/`).
+- **App-form E1 (2026-12-10 00:20 EST): no candidate meets §6a.** Report: `~/sov-plans/phase4/eval/appform/e1-appform-report.md`.
+  - All three fail criterion 1, which cannot be met on this test set (base 92.2%).
+  - run9 and run11 also fail over-refusal (criterion 4); run10 fails u3 fallback (criterion 3).
+  - Under the stop point, nothing is converted or uploaded; Sandeep decides.
+- **Electron matrix on the week-2 branch (Claude, under the lock, 2026-12-10 00:18–00:44 EST):** 34 of 36 suites pass, including the new text-model and text-model-ui suites, image-worker-net (W1 import probe), test-switch-gate, image-page and offline-mode. Evidence: `~/sov-plans/phase4/week2-evidence/electron-20261209-2353/`.
+  - **Branch regression: sensitive-guard and chat-deletion.** Both pass on main (baseline, 00:46: 91 s and 25 s) and fail again on the branch when re-run (00:50).
+    - **sensitive-guard:** exit 1, at case 1-start the first time and 9-ui-smoke the second.
+    - **chat-deletion:** a child phase hangs until its 180 s limit (seed-residue the first time, seed the second).
+  - The failure point moves between runs, which points to a startup or renderer hang. Codex must find and fix it before staging.
+  - **Suspects:** the new `modelSetup.onState` listener in sidebar.js, which compares model ids against a sidebar state that may not exist yet and calls unload, and the `handleModelSetupState` unload in ask.js.
+- **Labels APPROVED (Sandeep, 2026-12-10 01:10 EST):**
+  - `Load model`, `Check files`, `Delete model files`;
+  - the main button reads Download / Resume / Retry / Repair by state;
+  - the disk check reserves an extra model copy.
+
+  Recorded in `GATE-E-approved.md` §9.
+- **Fix task for Codex:** `~/sov-plans/phase4/codex-week2-fix-task.md` covers the freeze and review points 2–4. Done means sensitive-guard and chat-deletion each pass twice under the lock.
+- **Option A/B (ship or not) is not decided.** The blind check is prepared from the app-form E1 (99 items: 30 fixed rows, seed 1, written answers; base 26, run9 24, run10 26, run11 23) and not started.
+
+### Phase 4 DECISION: Option A (Sandeep, 2026-12-10; recorded by Claude 01:25 EST)
+- **No fine-tuned model ships this week: none meets the pre-registered §6a criteria** (app-form E1, 2026-12-10).
+  - All three candidates fail criterion 1.
+  - run9 and run11 fail over-refusal (criterion 4); run10 fails the u3 fallback (criterion 3).
+  - Nothing is converted or uploaded.
+- **Week-2 branch** `feat/phase4-optional-model` is finished with the production manifest null. The optional-model feature is built and hidden, ready for a future model. Flow: Codex's fixes, then Claude's review, staging, and Sandeep's commit.
+- **Blind check:** skipped (it can't change the outcome); files kept in `~/sov-plans/phase4/eval/blind/`.
+- **README Phase 4 status (Sandeep's wording):** "fine-tuning experiment complete; no candidate met the pre-registered criteria; the optional-model feature is built and ready for a future model."
+- **README and evidence (Sandeep approved, 2026-12-10 01:50 EST):**
+  - The Phase 4 status line in README.md:217 now reads: "fine-tuning experiment complete; no candidate met the pre-registered criteria; the optional-model feature is built and ready for a future model. The app still uses the standard Llama 3.2 1B model."
+  - Evidence row C20 is updated to match.
+  - Claude applied both on `feat/phase4-optional-model`, not on main, because the feature exists only on that branch. They are staged together with the branch.
+- **Week-2 fix REVIEW (Claude, 2026-12-10 08:45 EST): NOT ready to stage.**
+  - **Fine:** labels, button states, bad-response handling, cancelled loads, and the base-path unload. All approved §9 labels are exact (`src/text-model-strings.js:5-10`), and `TEXT_MODEL` is null (`src/text-model-manifest.js:6`).
+  - **Bundle:** `src/generated/ai-engine.bundle.js` is a real rebuild: +473/−29, 489 changed code lines, the new modules are included, and there are no absolute paths.
+  - **Shutdown test:** `auto-setup-shutdown` makes the same single request on main and on the branch, a GET for the default model's `mlc-ai/Llama-3.2-1B-Instruct-q4f16_1-MLC/resolve/main/mlc-chat-config.json`. This is existing behaviour.
+  - **Electron matrix:** every other suite passes.
+  - **Blocker: the intermittent freeze is still there.**
+    - Branch: sensitive-guard 3/5 (failures at `9-ui-smoke` and `1-start`); chat-deletion 4/5 (hung in phase `seed`).
+    - Main: 5/5 and 5/5.
+    - The failure signatures match last night's. Codex's startup guard fixed a real defect (the sidebar treated its first state message as a model switch), but not this freeze.
+  - **Next:** fix task 2 for Codex, `~/sov-plans/phase4/codex-week2-fix2-task.md`: bisect, fix, then 10/10 each under the lock. Evidence: `~/sov-plans/phase4/week2-evidence/verify-20261210-0758/`.
+
+### Week-2 fix 2: handed to Agent F (2026-12-10 09:50, Claude)
+Codex is unavailable until 2 pm. At Sandeep's request, Agent F (Claude) continues codex-week2-fix2-task.md in ~/Sovereign-Browser-week2 under the same rules and reports to ~/sov-plans/phase4/week2-fix2-report.md, marked "continued by Agent F (Claude)". Codex's bisect so far (ledger /private/tmp/week2-fix2-evidence/commands.jsonl): the main-process-only and renderer-only variants each failed sensitive-guard 1/5, so the cause isn't split cleanly between the halves. Codex's last loop was still running under its lock at 09:47; Agent F waits for it to finish, then takes the lock over. Codex does not resume in this worktree at 2 pm; it reviews Agent F's report instead.
+- 09:55 (Claude, approved by Sandeep): killed the leftover Electron PID 33193. It was started at 07:30:09 with ppid 1, ran the default app from the week-2 node_modules and used ~/Library/Application Support/Electron as its app-data folder, where it held the Local Storage leveldb LOCK and GPU caches. It was not part of Codex's loop. Details are in ~/sov-plans/phase4/week2-evidence/orphan-electron-20261210-0955/. Codex's last loop: full-branch sensitive-guard 4/5 (run 5 failed after 22 s). Agent F re-checks sensitive-guard 5× on the unchanged branch before bisecting further.
+- 10:19 (Claude): Sandeep saw a modal main-process error dialog during Agent F's probe run on a copy of main: `TypeError: Cannot read properties of undefined (reading 'id') at destroyWindowTabs (src/main.js:4287:44)`, called from the window 'closed' handler (main.js:4374). On main, line 4287 is `findStates.delete(tab.view.webContents.id)`; on the branch the function is at main.js:4317. Hypothesis: the dialog keeps the app alive, so tests hang; this is an existing main bug that the branch triggers more often. The dialog text is recorded in ~/sov-plans/phase4/week2-evidence/main-process-dialog-20261210-1019/. Agent F confirms it and writes a PROPOSED guard plus a new test. If it's confirmed, the plan is a small separate fix branch off main, merged first (it needs Sandeep's plan approval), followed by a 10/10 re-check of the week-2 branch.
+- 10:36 (Claude): a second dialog appeared during Agent F's runs: the macOS window-restoration prompt ("…it unexpectedly quit while reopening windows… Reopen / Don't Reopen"). Sandeep clicked Don't Reopen. It waits for a click at launch, so it can also hang a test. It's recorded in the same evidence file. Agent F checks whether a crash or killed run causes the next launch to prompt, and proposes a way to turn restoration off for test launches only (launch argument or saved-state cleanup), with no change to the real app or user-wide settings. This goes into the same proposed fix-branch plan.
+- 10:47 (Claude): the window-restoration prompt got stuck and ignored clicks. Sandeep force-quit Electron, at a time not given (between about 10:36 and 10:46). The run this killed is marked "killed by user (stuck macOS dialog)", not counted as a pass or a fail. Turning off window restoration for test launches (test copies only) is now Agent F's top priority. Also logged: a fresh-launch SIGTRAP crash report at 10:44:53, for Agent F to match.
+
+### Week-2 fix 2: REVIEW of Agent F's report (2026-12-10 11:10, Claude)
+Report: ~/sov-plans/phase4/week2-fix2-report.md. Evidence: ~/sov-plans/phase4/week2-evidence/fix2-agentF-20261210-0956/. The worktree is unchanged and TEXT_MODEL is null (both verified). The lock was released at 10:59 and no Electron is running (verified).
+- The freeze is not week-2 code. Two existing bugs on main cause it, plus a macOS knock-on effect:
+  - (A) a V8 abort at quit, "Invoke in DisallowJavascriptExecutionScope" (SIGTRAP), when a WebContentsView is finalised during shutdown. All 26 crash reports have this signature (I checked the tally). Forced GC on a clean main copy: 3/3 crashes. Natural rates are about 1–5%; branch vs main is not significantly different.
+  - (C) the destroyWindowTabs TypeError dialog on window close (main.js:4287); rare.
+  - (B) the macOS "reopen windows?" prompt, armed after crashes or kills. It explains the hangs with no output. Neither launch argument disables it; the saved-state folder doesn't exist on this Mac.
+- The orphan is ruled out: after it was killed, 4/5 passed, and the one failure had the same crash.
+- Agent F broke the one-heavy-job rule from 10:28 to 10:45 (disclosed). Results from that window are indicative only and get re-checked in step 0 of the plan. Its probe batches showed Sandeep the prompt 6 times.
+- Not staged. Sensitive-guard and chat-deletion can't reach 10/10 on main or on the branch until A is fixed.
+- PLAN (draft, waiting for Sandeep's approval): ~/sov-plans/phase4/fix-quit-crash-plan.md, a small fix branch off main for A and C, with a new test. The week-2 branch is re-checked afterwards.
+- No Electron test runs until the prompt is dealt with: it is still armed.
+- 11:25 (Claude): Sandeep APPROVED fix-quit-crash-plan.md and chose option (a) for week-2.
+  - Week-2 staged in ~/Sovereign-Browser-week2, branch feat/phase4-optional-model: exactly 39 files (21 M + 18 A, 1964+/88−). Before staging: `npm run check` exit 0; the bundle rebuilt byte-identical (sha 77c78403400d); a secret-pattern scan was clean; TEXT_MODEL is null. Sandeep commits and pushes it without merging. sensitive-guard and chat-deletion are not yet 10/10 because of the existing main crash (A); main gets merged into this branch after fix/quit-crash lands, and then it is re-checked 10/10.
+  - Agent G (Claude) builds fix/quit-crash in ~/Sovereign-Browser-quitfix in place of Codex, following the plan's rules. Report: ~/sov-plans/phase4/quitfix-report.md. At 2 pm Codex reviews Agent G's work instead of building.
+  - The one-heavy-job rule is strict from now on: check the lock and running Electron before every run.
+
+### fix/quit-crash: REVIEW of Agent G's build (2026-12-10 12:10, Claude)
+Report: ~/sov-plans/phase4/quitfix-report.md. Evidence: ~/sov-plans/phase4/week2-evidence/quitfix-agentG-20261210-1108/.
+- Verified from summary.tsv: 398 runs, no two runs overlapping. The lock was held 11:09:40–11:54:23. Every probe and rate run used a scratch Electron with its own bundle id; step 4 ran on the real Electron in the worktree.
+- Step 0: on an untouched main copy, forced GC crashed 5/5 and no forced GC crashed 0/5, which confirms cause A. The view being finalised is the hidden model-setup window's internal WebContentsView. JS can't reach it.
+- Fix A (candidate W): before-quit no longer calls destroyModelSetupWindow(). app.quit() closes the setup window normally, and its existing 'closed' handler (main.js:1069–1082) clears the setup state. No beforeunload handler blocks the close. Results: forced-GC probe 0/10 (main 5/5); natural ui-smoke 0/80 and stage1-usability 0/80.
+- Fix C: null-safe webContents in destroyWindowTabs, closeTab and replaceTabWithWebView. The sidebar 'destroyed' listener now captures its id up front. New test tests/electron/window-close-teardown.test.js fails on main 3/3 (the exact TypeError at main.js:4287), fails with W alone, and passes with the guard 3/3.
+- Step 4 (real Electron): sensitive-guard 10/10, chat-deletion 10/10; ui-smoke, model-chat, ask-layout, image-page and offline-mode pass 1/1 each. I re-ran `npm run check`: exit 0.
+- No change to network behaviour, the allowlist, the guard, the Receipt or user-facing text. No dependencies.
+- Residual risks: withLegacyProbe also destroy()s a hidden window (not seen to crash). auto-setup-shutdown was not run, because it could download.
+- Staged in ~/Sovereign-Browser-quitfix: 3 files (src/main.js, package.json, tests/electron/window-close-teardown.test.js). Codex reviews at 14:00.
+- When main is later merged into the week-2 branch, expect a package.json conflict on the check:tests line, because both branches add entries there. The before-quit hunk should merge (week-2 adds `textModelService?.cancel()` at the top of it).
+- 13:05 (Claude), two checks before Sandeep merges fix/quit-crash:
+  - auto-setup-shutdown, once each, under the lock (13:02:33–13:02:38, one run at a time). Fix branch 09041de: exit 0. main f6cec40: exit 0. Both quit while model setup was "checking", with no V8 abort and no leftover Electron. Each made the same single default-model request, GET huggingface.co/mlc-ai/Llama-3.2-1B-Instruct-q4f16_1-MLC/resolve/main/mlc-chat-config.json, logged by the AI-runtime request log; no weights download started. Evidence: ~/sov-plans/phase4/week2-evidence/autosetup-20261210-1302/.
+  - withLegacyProbe (main.js:6900, `probe.destroy()` at 6911) is not on the quit path. It runs at startup (finishPendingLegacyChatDelete, main.js:5398) and on user chat deletion (deleteAllSavedChats, 6985), and destroys its own hidden window right after use, while the app is running. It could only hit the same race if the app quit within moments of a deletion. No change needed for this fix. Optional later hardening: close() instead of destroy(). The other destroyModelSetupWindow callers (cancelModelSetup 1140, model switch 1798) are also user actions, not quit.
+- 13:26 (Claude): Agent H (a fresh, independent reviewer: read only the plan, Agent F's report, Agent G's evidence and the diff; no edits, no runs) gave **VERDICT: MERGE**.
+  - Correctness, side effects, evidence integrity and scope: all OK. The new test fails on main and on W-only with the exact destroyWindowTabs TypeError, and passes only with the guard. The 300 ms wait is about 30× the observed 6–10 ms, so the test can't fail falsely.
+  - Non-blocking: a findStates entry leaks for a tab whose contents were already gone and which had used Find. Harmless, because ids aren't reused.
+  - Agent H's suggested extra runs: auto-setup-shutdown on the fix had already passed at 13:02 (Agent H didn't know). generation-shutdown on the final fix branch 09041de passed 1/1 under the lock at 13:25 (exit 0, 12 s, no V8 abort, no leftover Electron).
+- 13:27 (Claude): fix/quit-crash merged (#25, main 4b97962).
+  - Removed the ~/Sovereign-Browser-quitfix worktree and deleted the local branch fix/quit-crash (its tip 09041de is in origin/main).
+  - In ~/Sovereign-Browser-week2 ran `git merge --no-commit --no-ff origin/main`. src/main.js auto-merged: the before-quit fix is in, week-2's textModelService?.cancel() is kept, and the tab guards are not duplicated. The new test was added.
+  - The package.json conflict was resolved as a 3-way JSON merge. Main had only appended window-close-teardown to check:tests and added its npm script; week-2's check, check:tests and text-model scripts are kept, plus main's two additions. No other keys changed.
+  - `npm run check` exit 0; the bundle rebuilt byte-identical (77c78403400d); TEXT_MODEL is null.
+  - Verification batch running under the lock: sensitive-guard ×10, chat-deletion ×10, then window-close-teardown, generation-shutdown, auto-setup-shutdown, ui-smoke, stage1-usability, model-chat, ask-layout, image-page, offline-mode, text-model and text-model-ui once each. It stops at the first failure. Evidence: ~/sov-plans/phase4/week2-evidence/week2-merge-20261210-1326/.
+- 13:50 (Claude): the week-2 merge verification ALL PASSED under the lock (13:26:52–13:48:23, one run at a time). sensitive-guard 10/10 and chat-deletion 10/10. Once each: window-close-teardown, generation-shutdown, auto-setup-shutdown, ui-smoke, stage1-usability, model-chat, ask-layout, image-page, offline-mode, text-model and text-model-ui. No V8 abort, no crash reports, no leftover Electron. The only external request in all logs is the default model's config GET during auto-setup-shutdown, which is existing behaviour. The merge is staged in ~/Sovereign-Browser-week2 (MERGE_HEAD 4b97962; 3 files: package.json, src/main.js, tests/electron/window-close-teardown.test.js). Sandeep commits it, pushes, then opens the week-2 PR.
+
+### Phase 4 week 2 merged (2026-12-10 14:15, Claude)
+- Sandeep merged the week-2 branch into main (PR #26, main 1032f1b; it includes the merge of the quit-crash fix #25) and pulled.
+- Removed the ~/Sovereign-Browser-week2 worktree and deleted the local branch feat/phase4-optional-model (its tip 2f45203 is in main). Worktrees left: ~/Sovereign-Browser (main) and ~/Sovereign-Browser-paper (phase-5/paper-draft).
+- Agent B's drafts (~/Sovereign-Browser-paper/docs/paper/, untracked): updated the two "not merged yet" items to the merged status.
+  - director-report-draft.md, week-2 paragraph: merged in #26; the intermittent sensitive-guard and chat-deletion failures came from an existing quit crash on main, fixed first in #25; both suites then passed 10/10.
+  - paper.md §4.6: "merged into main on 2026-12-10 (pull request #26)".
+- Codex is reviewing the merged work (report ~/sov-plans/phase4/postmerge-codex-review.md). Claude reviews its findings when it's done.
+
+### REVIEW of Codex's post-merge review (2026-12-10 14:20, Claude)
+Report: ~/sov-plans/phase4/postmerge-codex-review.md. It covers main 1032f1b. Review only: no runs, no edits.
+- Codex found no merge-resolution defect and no regression. package.json keeps every key from both parents. The src/main.js merge adds exactly the quit-fix lines, and textModelService?.cancel() is kept. The optional model stays hidden (TEXT_MODEL null; registered only when the manifest is set; saved preferences fall back to the default model). Codex recomputed the acceptance counts from the TSVs.
+- Finding 1 [P2, non-blocking], confirmed with a qualification. On Windows/Linux, closing the last window calls app.quit() (main.js:4420), so the teardown test's late checks (window-close-teardown.test.js:91–105) could miss an exception raised during that automatic quit. The defect the test targets still fails correctly there: destroyWindowTabs throws inside the 'closed' handler before app.quit() runs (main.js:4416 vs 4420), so the app doesn't quit and the test catches it. On macOS (the platform tested) it doesn't apply. Follow-up: make the uncaughtException handler fail fast with app.exit(1).
+- Finding 2 [P3, non-blocking]: the findStates leak Agent H noted, confirmed. A Find query string for a tab whose contents were already gone stays in memory (not on disk) until the app exits. Follow-up: delete it in a 'destroyed' listener, using the id captured when the tab is set up.
+- Other notes: the test relies on a 300 ms wait rather than checking the missing-contents state. The forced-GC probe lives outside the repo; keeping a safe copy in the repo is a worthwhile follow-up.
+- Verdict: nothing blocking. Optional small follow-up branch (both fixes + the test hardening) for the Saturday buffer, if Sandeep approves a plan.
+- 14:26 (Claude): PLAN for fix/teardown-followup written: ~/sov-plans/phase4/teardown-followup-plan.md (draft, waiting for Sandeep's approval). Codex builds it after approval. The director report and the paper come first. one_electron.sh now takes LOCK_OWNER (default claude), so Codex can use it with its own lock line.
+- 14:32 (Claude): Sandeep's instruction "Codex builds it now (items 1–3, not the forced-crash test)" taken as approval of teardown-followup-plan.md. Codex task: ~/sov-plans/phase4/codex-teardown-followup-task.md; cutoff 19:00, otherwise it merges tomorrow, and it blocks nothing else. Parallel work today:
+  - Agent B finishes the paper (merged week-2 + quit fix, [check] marks, a provenance file with hashes only, the future-work list).
+  - Agent C runs a read-only number check of the director report, while Sandeep adds the "Decisions and status" and "Next steps" sections.
+  - Paper worktree: phase-5/paper-draft fast-forwarded to main 1032f1b (no commit; the branch had no commits of its own); docs/paper/ is still untracked, to be staged after review.
+- 15:05 (Claude): director report FINAL.
+  - Agent C (read-only) recomputed every number from the scored E1 and selection files, including the Wilson CIs and an independent bootstrap; all match.
+  - Corrections applied: the review-batch row origin (19 new + 11 earlier), the blind-check reason worded as in the plan, the feature now in main, the checklist citation.
+  - Sandeep approved six factual fixes to their own sections (lines 126, 127, 132–135) and the heading renumbering (5. Facts behind the next steps; 6. Decisions and status; 7. Next steps). The draft labels were removed.
+  - File: ~/Sovereign-Browser-paper/docs/paper/director-report-draft.md; copy: ~/sov-plans/phase4/director-report-FINAL-20261210.md.
+
+### Paper: REVIEW of Agent B's final update (2026-12-10 15:20, Claude)
+- paper.md:
+  - top note points to the new provenance file;
+  - §4.2 has a new "Test reliability" paragraph (the quit crash, #25 before #26, forced-GC 5/5 → 0/10, natural 0/80 + 0/80, the teardown test 3/3 fail on main → 3/3 pass, merged branch 10/10 + 10/10);
+  - §4.6 outcome says merged (#26, 1032f1b) with TEXT_MODEL null;
+  - §5 has a test-reliability limitation;
+  - §6 is a 7-item future-work list.
+- phase4-methods-draft.md is updated for runs 9–11, the E1 result and the decision. README.md lists every file. The new phase4-provenance.md has 46 out-of-repo files with SHA-256, size and date (summaries and hashes only, no rows or outputs). I re-verified all 46 hashes at 15:15: they match.
+- No [check] marks are left; the paper stays DRAFT. The fact-check corrections are carried over: the blind-check reason as in the plan, and the review batches are 19 new + 11 earlier rows.
+- Claude's edits:
+  - §4.2: "elimination runs showed that the crash needs that window" became "a small set of elimination runs (3 per variant) pointed to that window";
+  - §6 item 4: the teardown follow-up is described as an approved plan being built, not "drafted but not approved".
+- Staged for the paper PR on phase-5/paper-draft (fast-forwarded to main 1032f1b): docs/paper/paper.md, phase4-methods-draft.md, phase4-provenance.md, README.md, plus docs/HANDOFF.md, because the paper cites its Phase 4 sections (copied from ~/Sovereign-Browser's working copy). Not staged: docs/paper/director-report-draft.md (sent separately, not part of the paper). After the merge, Claude restores ~/Sovereign-Browser's local HANDOFF (identical) so that `git pull` is clean.
