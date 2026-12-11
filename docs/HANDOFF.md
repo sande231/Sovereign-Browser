@@ -12281,3 +12281,8 @@ Report: ~/sov-plans/phase4/followup-report.md. Evidence: ~/sov-plans/phase4/week
 - The GPU messages occur only when a page is destroyed mid-frame by the test, in 1 of 10 runs, with a pass: Chromium compositor noise, not a defect.
 - Verdict: good. Staged: `src/main.js`, `package.json`, `docs/paper/paper.md`, `tests/electron/window-close-toolbar.test.js`, `tests/electron/tab-snapshot-missing-page.test.js`, `docs/HANDOFF.md`.
 - Backlog after this merges: Find state of internal-page tabs; a page destroyed while a Find result is in flight; window-close tests on Windows and Linux; withLegacyProbe's destroy(). Open question for Sandeep, not changed: download sizes on the Downloads page and toolbar panel are 1024-based but labelled KB/MB/GB.
+
+
+### DECISION: download-size labels (Sandeep, 2026-12-10; recorded by Claude)
+- **Closed, no change.** Download sizes on the Downloads page (`src/downloads.js`) and in the toolbar's downloads panel (`src/renderer.js`) stay as they are: 1024-based, labelled KB/MB/GB, which matches Chrome. This closes the open question in the `fix/teardown-cleanup-2` REVIEW.
+- `fix/teardown-cleanup-2` merged (#31, main `d2143cf`); its worktree and local branch removed.
