@@ -3,16 +3,16 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sovereign</title>
+    <title>New Tab</title>
     <link rel="stylesheet" href="./styles.css">
     <script src="./theme.js"></script>
   </head>
   <body class="newtab-body">
-    <main class="newtab-page" aria-label="Sovereign new tab">
+    <main class="newtab-page" aria-label="New Tab">
       <section class="newtab-center">
         <div class="newtab-wordmark">Sovereign</div>
-        <form class="home-search" id="home-search">
-          <div class="home-mode" role="radiogroup" aria-label="Search mode">
+        <form class="home-search" id="home-search" role="search">
+          <div class="home-mode" role="radiogroup" aria-label="Search or ask">
             <label>
               <input type="radio" name="home-mode" value="search" checked>
               <span>Search</span>
@@ -28,16 +28,17 @@
               type="text"
               autocomplete="off"
               spellcheck="false"
-              placeholder="Search the web or ask a question"
-              aria-label="Search the web or ask a question"
+              placeholder="Search the web or enter an address"
+              aria-label="Search the web or enter an address"
             >
+            <!-- Opens a file picker; the files go to Ask AI (and switch the mode to Ask AI). -->
             <button
               id="home-attach"
-              class="secondary-action home-attach-button"
+              class="home-icon-button home-attach-button"
               type="button"
-              title="Attach a local file for Ask AI"
-              aria-label="Attach a local file for Ask AI"
-            >+</button>
+              title="Attach files for Ask AI (PDF, TXT, Markdown, CSV)"
+              aria-label="Attach files for Ask AI (PDF, TXT, Markdown, CSV)"
+            ><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 11.5 12.6 19.9a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8"/></svg></button>
             <input
               id="home-attachment-input"
               type="file"
@@ -45,15 +46,18 @@
               multiple
               hidden
             >
-            <button type="submit" class="primary-action">Go</button>
+            <button
+              id="home-submit"
+              class="home-icon-button home-submit"
+              type="submit"
+              title="Search (Enter)"
+              aria-label="Search"
+            ><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
           </div>
+          <p class="home-model-status" id="home-model-status" aria-live="polite" hidden></p>
           <div class="home-attachment-list" id="home-attachment-list" aria-live="polite"></div>
           <p class="home-attachment-status" id="home-attachment-status"></p>
         </form>
-        <!-- Phase 3e (F10): opens an empty image page; nothing typed above is passed to it. -->
-        <div class="home-image-entry">
-          <button class="secondary-action compact-action" id="home-create-image" type="button">Create an image</button>
-        </div>
 
         <section class="shortcuts" aria-label="Shortcuts">
           <div class="shortcuts-row" id="shortcuts-row"></div>
@@ -76,6 +80,11 @@
             </div>
           </form>
         </section>
+
+        <!-- Phase 3e (F10): "Create an image" opens an empty image page; nothing typed above is passed to it. -->
+        <div class="home-tools" id="home-tools" role="group" aria-label="Tools">
+          <button class="home-tool" id="home-create-image" type="button"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="9.5" r="1.6"/><path d="m21 16-5-5-8.5 9"/></svg>Create an image</button>
+        </div>
       </section>
     </main>
 

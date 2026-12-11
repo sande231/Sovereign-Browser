@@ -13,13 +13,23 @@ const shortcutUrlInput = document.querySelector('#shortcut-url');
 const shortcutHelp = document.querySelector('#shortcut-help');
 const shortcutCancelButton = document.querySelector('#shortcut-cancel');
 const createImageButton = document.querySelector('#home-create-image');
+const toolsRow = document.querySelector('#home-tools');
+const submitButton = document.querySelector('#home-submit');
+const modelStatus = document.querySelector('#home-model-status');
 
 // Phase 3e (F10): "Create an image" opens an empty image page (no text is passed to it).
 if (window.sovereign?.imagePage?.open) {
   createImageButton.addEventListener('click', () => { window.sovereign.imagePage.open().catch(() => {}); });
 } else {
   createImageButton.hidden = true;
+  toolsRow.hidden = true;
 }
+
+// Search mode also opens typed addresses (openSearch with navigateIfAddress).
+const MODE_TEXT = {
+  search: { placeholder: 'Search the web or enter an address', submit: 'Search' },
+  ask: { placeholder: 'Ask your local AI a question', submit: 'Ask AI' }
+};
 
 const SHORTCUTS_KEY = 'sovereign.shortcuts';
 const DEFAULT_SHORTCUTS = [
@@ -105,6 +115,51 @@ function setSelectedMode(mode) {
   if (input) {
     input.checked = true;
   }
+  renderMode();
+}
+
+// Same wording as Settings > AI (settings.js setupText).
+function modelSetupText(state = {}) {
+  if (state.model?.optionalVerified) return state.text || '';
+  if (state.status === 'downloading') {
+    const percent = Number(state.progress?.progress);
+    const suffix = Number.isFinite(percent) ? ` (${Math.round(percent * 100)}%)` : '';
+    return `${state.text || 'Downloading model'}${suffix}`;
+  }
+  if (state.status === 'ready') return state.loaded ? 'Loaded in memory.' : 'Downloaded, not loaded in memory.';
+  if (state.status === 'checking') return 'Checking local cache...';
+  if (state.status === 'error') return `Setup failed: ${state.error || state.text || 'Unknown error'}`;
+  if (state.status === 'canceled') return 'Setup canceled.';
+  return state.cached ? 'Downloaded, not loaded in memory.' : 'Not downloaded.';
+}
+
+let modelStatusRequest = 0;
+async function refreshModelStatus() {
+  const getState = window.sovereign?.modelSetup?.getState;
+  if (selectedMode() !== 'ask' || !getState) {
+    modelStatus.hidden = true;
+    return;
+  }
+  const request = ++modelStatusRequest;
+  try {
+    const state = await getState();
+    if (request !== modelStatusRequest || selectedMode() !== 'ask') return;
+    const text = modelSetupText(state || {});
+    const name = state?.model?.name || '';
+    modelStatus.textContent = [name ? `Local model: ${name}` : 'Local model', text].filter(Boolean).join(' · ');
+    modelStatus.hidden = !text;
+  } catch {
+    modelStatus.hidden = true;
+  }
+}
+
+function renderMode() {
+  const text = MODE_TEXT[selectedMode()];
+  queryInput.placeholder = text.placeholder;
+  queryInput.setAttribute('aria-label', text.placeholder);
+  submitButton.setAttribute('aria-label', text.submit);
+  submitButton.title = `${text.submit} (Enter)`;
+  refreshModelStatus();
 }
 
 function attachmentId() {
@@ -330,11 +385,81 @@ function shortcutActionButton(label, title, onClick, disabled = false) {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'shortcut-action';
+  button.setAttribute('role', 'menuitem');
+  button.tabIndex = -1;
   button.textContent = label;
   button.title = title;
   button.disabled = disabled;
-  button.addEventListener('click', onClick);
+  button.addEventListener('click', () => {
+    closeShortcutMenus();
+    onClick();
+  });
   return button;
+}
+
+// The letter fallback works offline; no favicon is fetched.
+function shortcutIcon(text) {
+  const icon = document.createElement('span');
+  icon.className = 'shortcut-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = text;
+  return icon;
+}
+
+function shortcutLetter(title) {
+  return (Array.from(String(title || '').trim())[0] || '?').toUpperCase();
+}
+
+function shortcutHost(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+function menuItems(menu) {
+  return Array.from(menu.querySelectorAll('.shortcut-action:not(:disabled)'));
+}
+
+function closeShortcutMenus(options = {}) {
+  shortcutsRow.querySelectorAll('.shortcut-menu:not([hidden])').forEach(menu => {
+    menu.hidden = true;
+    const button = menu.closest('.shortcut-tile')?.querySelector('.shortcut-menu-button');
+    button?.setAttribute('aria-expanded', 'false');
+    if (options.focusButton) button?.focus();
+  });
+}
+
+function openShortcutMenu(button, menu, focus = 'first') {
+  closeShortcutMenus();
+  menu.hidden = false;
+  menu.style.removeProperty('--menu-shift');
+  const rect = menu.getBoundingClientRect();
+  const shift = rect.left < 8 ? 8 - rect.left : Math.min(0, window.innerWidth - 8 - rect.right);
+  if (shift) menu.style.setProperty('--menu-shift', `${shift}px`);
+  button.setAttribute('aria-expanded', 'true');
+  const items = menuItems(menu);
+  (focus === 'last' ? items[items.length - 1] : items[0])?.focus();
+}
+
+function onShortcutMenuKeydown(event) {
+  const menu = event.currentTarget;
+  const items = menuItems(menu);
+  const current = items.indexOf(document.activeElement);
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeShortcutMenus({ focusButton: true });
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    items[(current + step + items.length) % items.length]?.focus();
+  } else if (event.key === 'Home' || event.key === 'End') {
+    event.preventDefault();
+    items[event.key === 'Home' ? 0 : items.length - 1]?.focus();
+  } else if (event.key === 'Tab') {
+    closeShortcutMenus();
+  }
 }
 
 function renderShortcuts() {
@@ -349,20 +474,54 @@ function renderShortcuts() {
     const open = document.createElement('button');
     open.type = 'button';
     open.className = 'shortcut-open';
-    open.textContent = item.title;
-    open.title = item.url;
+    open.title = `${item.title} (${shortcutHost(item.url)})`;
+    const name = document.createElement('span');
+    name.className = 'shortcut-name';
+    name.textContent = item.title;
+    open.append(shortcutIcon(shortcutLetter(item.title)), name);
     open.addEventListener('click', () => openShortcut(item.url));
 
+    const menuId = `shortcut-menu-${index}`;
+    const menuButton = document.createElement('button');
+    menuButton.type = 'button';
+    menuButton.className = 'shortcut-menu-button';
+    menuButton.title = `More options for ${item.title}`;
+    menuButton.setAttribute('aria-label', `More options for ${item.title}`);
+    menuButton.setAttribute('aria-haspopup', 'menu');
+    menuButton.setAttribute('aria-expanded', 'false');
+    menuButton.setAttribute('aria-controls', menuId);
+    menuButton.textContent = '⋮';
+
+    // Kept in the same order as before: Edit, Move left, Move right, Delete.
     const actions = document.createElement('div');
-    actions.className = 'shortcut-actions';
+    actions.className = 'shortcut-actions shortcut-menu';
+    actions.id = menuId;
+    actions.hidden = true;
+    actions.setAttribute('role', 'menu');
+    actions.setAttribute('aria-label', `${item.title} options`);
     actions.append(
       shortcutActionButton('Edit', `Edit ${item.title}`, () => showShortcutEditor(index)),
-      shortcutActionButton('←', `Move ${item.title} left`, () => moveShortcut(index, -1), index === 0),
-      shortcutActionButton('→', `Move ${item.title} right`, () => moveShortcut(index, 1), index === items.length - 1),
+      shortcutActionButton('Move left', `Move ${item.title} left`, () => moveShortcut(index, -1), index === 0),
+      shortcutActionButton('Move right', `Move ${item.title} right`, () => moveShortcut(index, 1), index === items.length - 1),
       shortcutActionButton('Delete', `Delete ${item.title}`, () => deleteShortcut(index))
     );
+    actions.addEventListener('keydown', onShortcutMenuKeydown);
 
-    tile.append(open, actions);
+    menuButton.addEventListener('click', () => {
+      if (actions.hidden) {
+        openShortcutMenu(menuButton, actions);
+      } else {
+        closeShortcutMenus();
+      }
+    });
+    menuButton.addEventListener('keydown', event => {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        openShortcutMenu(menuButton, actions, event.key === 'ArrowUp' ? 'last' : 'first');
+      }
+    });
+
+    tile.append(open, menuButton, actions);
     shortcutsRow.append(tile);
   });
 
@@ -370,12 +529,21 @@ function renderShortcuts() {
     const add = document.createElement('button');
     add.type = 'button';
     add.className = 'shortcut-add';
-    add.textContent = '+ Add';
     add.title = 'Add a home-page shortcut';
+    const name = document.createElement('span');
+    name.className = 'shortcut-name';
+    name.textContent = 'Add shortcut';
+    add.append(shortcutIcon('+'), name);
     add.addEventListener('click', () => showShortcutEditor(-1));
     shortcutsRow.append(add);
   }
 }
+
+document.addEventListener('pointerdown', event => {
+  if (!event.target.closest?.('.shortcut-menu, .shortcut-menu-button')) {
+    closeShortcutMenus();
+  }
+});
 
 searchForm.addEventListener('submit', async event => {
   event.preventDefault();
@@ -409,6 +577,16 @@ searchForm.addEventListener('submit', async event => {
     handoffId
   });
 });
+
+document.querySelectorAll('input[name="home-mode"]').forEach(input => {
+  input.addEventListener('change', renderMode);
+});
+
+// Model readiness is read on demand (it is not pushed to New Tab pages).
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshModelStatus();
+});
+window.addEventListener('focus', refreshModelStatus);
 
 attachButton.addEventListener('click', () => {
   attachmentInput.click();
@@ -468,4 +646,5 @@ window.SovereignNewTab = {
 };
 
 renderShortcuts();
+renderMode();
 queryInput.focus();
