@@ -793,15 +793,16 @@ function layoutViews(state) {
 }
 
 function tabSnapshot(tab) {
-  const wc = tab.view.webContents;
+  const wc = tab.view?.webContents;
+  const alive = Boolean(wc) && !wc.isDestroyed();
   return {
     id: tab.id,
     title: tab.title || 'New Tab',
     url: tab.url || '',
     kind: tab.kind || 'web',
-    loading: wc.isLoading(),
-    canGoBack: wc.navigationHistory.canGoBack(),
-    canGoForward: wc.navigationHistory.canGoForward(),
+    loading: alive ? wc.isLoading() : false,
+    canGoBack: alive ? wc.navigationHistory.canGoBack() : false,
+    canGoForward: alive ? wc.navigationHistory.canGoForward() : false,
     bookmarkable: isBookmarkableUrl(tab.url),
     bookmarked: isBookmarkedUrl(tab.url)
   };
@@ -4340,6 +4341,9 @@ function destroyWindowTabs(state) {
     aiWebContentsIds.delete(sidebarContents.id);
     sidebarContents.destroy();
   }
+
+  const chromeContents = state.uiView?.webContents;
+  if (chromeContents && !chromeContents.isDestroyed()) chromeContents.destroy();
 
   state.tabs.clear();
   state.activeTabId = null;

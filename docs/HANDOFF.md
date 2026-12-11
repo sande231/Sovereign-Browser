@@ -12260,3 +12260,24 @@ Report: ~/sov-plans/phase4/followup-report.md. Evidence: ~/sov-plans/phase4/week
 - 1. Toolbar page leak: destroy `state.uiView.webContents` at the end of `destroyWindowTabs`, like the sidebar's. Test `window-close-toolbar`: drag a tab into a second window, close it, observe the live toolbar pages drop from 2 to 1.
 - 2. tabSnapshot guard: read `isLoading` and history only if the tab's page is alive (else false). Test `tab-snapshot-missing-page`: destroy the home tab's page, then open Downloads and call getState; no TypeError, tab listed with loading false.
 - Done = both tests fail without their fix and pass with it; both 10/10 and window-close-teardown 10/10; seven related suites once each; `npm run check` 0; no new crash reports. Same rules as fix/teardown-followup (own worktree, lock and `one_electron.sh`, no test edits or timeout raises, no commits).
+
+
+### PLAN `fix/teardown-cleanup-2`: APPROVED (Sandeep, 2026-12-10 21:13 EST)
+- Approved with §3 added at Sandeep's request: the paper §6 item 4 replacement, exact text (plan: `~/sov-plans/cleanup2/teardown-cleanup-2-plan.md`).
+
+### `fix/teardown-cleanup-2` CHANGES (Codex, recorded by Claude, 2026-12-10 21:25 EST)
+- Worktree `~/Sovereign-Browser-cleanup2`, branch off main `ffd6200`. Report: `~/sov-plans/cleanup2/report.md`; runs and evidence in `~/sov-plans/cleanup2/runs/` and `evidence/`.
+- `src/main.js`: `tabSnapshot` reads the tab's page only if it exists and isn't destroyed (else loading, canGoBack, canGoForward are false); `destroyWindowTabs` destroys the window's toolbar page after the sidebar's.
+- New tests: `window-close-toolbar` (drag a tab into a second window, close it, observe live toolbar pages go 2 → 1, the original window still answers getState); `tab-snapshot-missing-page` (destroy the home tab's page, open Downloads, getState lists the home tab with all three flags false). Both fail fast on an uncaught exception and have a 10 s quit timer; no fixed waits.
+- `package.json`: the two scripts and their `check:tests` entries. `docs/paper/paper.md`: line 271 replaced with the approved text.
+- Tests written first: negative controls on unfixed `src/main.js` both exit 1 (toolbar: timed out waiting for one live toolbar; snapshot: `TypeError … reading 'isLoading' at tabSnapshot`). After the fixes: window-close-toolbar 10/10, tab-snapshot-missing-page 10/10, window-close-teardown 10/10; find-state-cleanup, browser-features, ui-smoke, auto-setup-shutdown, generation-shutdown, single-instance, downloads once each, all exit 0. All under the lock with `one_electron.sh` (owner codex), 21:17:05–21:19:48, sequential. Electron crash reports 27 before, 27 after. `npm run check` 0.
+- Noted by Codex: Chromium `SharedImageManager::ProduceOverlay` / "Invalid mailbox" messages in 1 of 10 snapshot runs (run 01), while the test destroys a page; that run passed.
+
+### `fix/teardown-cleanup-2` REVIEW (Claude, 2026-12-10 21:25 EST)
+- Diff matches the plan exactly: the two `src/main.js` changes are the plan's code; `package.json` adds only the two scripts and checks; the paper line equals plan §3 character for character, and it is the only paper change. Generated bundles unchanged; existing tests untouched; `TEXT_MODEL` null; no network, receipt, guard or user-facing text change.
+- The tests do what the plan says. The detach call passes `{ screenX, screenY }`, the shape the app reads (`makeDetachedWindowBounds`) and the real drag sends.
+- Runner records cross-checked: `summary.tsv` has 39 rows; the only non-zero exits are the two negative controls; no V8 fatal markers, no signals, no Electron left behind.
+- Claude's checks: `npm run check` 0; under Claude's lock at 21:22:30–21:22:34, window-close-toolbar and tab-snapshot-missing-page passed once each; crash reports still 27.
+- The GPU messages occur only when a page is destroyed mid-frame by the test, in 1 of 10 runs, with a pass: Chromium compositor noise, not a defect.
+- Verdict: good. Staged: `src/main.js`, `package.json`, `docs/paper/paper.md`, `tests/electron/window-close-toolbar.test.js`, `tests/electron/tab-snapshot-missing-page.test.js`, `docs/HANDOFF.md`.
+- Backlog after this merges: Find state of internal-page tabs; a page destroyed while a Find result is in flight; window-close tests on Windows and Linux; withLegacyProbe's destroy(). Open question for Sandeep, not changed: download sizes on the Downloads page and toolbar panel are 1024-based but labelled KB/MB/GB.
