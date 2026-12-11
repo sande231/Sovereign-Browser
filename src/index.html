@@ -14,14 +14,14 @@
         <div class="brand" aria-label="Sovereign">Sovereign</div>
         <div class="audit-mode-label" id="audit-mode-label" title="Audit proxy mode is active" hidden>Audit mode</div>
         <nav class="tabs" id="tabs" aria-label="Tabs"></nav>
-        <button class="icon-button new-tab" id="new-tab" type="button" title="New tab (Cmd+T)" aria-label="New tab">+</button>
+        <button class="icon-button tb-icon new-tab" id="new-tab" type="button" title="New tab (Cmd+T)" aria-label="New tab"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg></button>
       </section>
 
       <form class="nav-row" id="address-form">
         <div class="nav-buttons" aria-label="Navigation">
-          <button class="icon-button" id="back" type="button" title="Back" aria-label="Back">‹</button>
-          <button class="icon-button" id="forward" type="button" title="Forward" aria-label="Forward">›</button>
-          <button class="icon-button" id="reload" type="button" title="Reload (Cmd+R)" aria-label="Reload">↻</button>
+          <button class="icon-button tb-icon" id="back" type="button" title="Back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <button class="icon-button tb-icon" id="forward" type="button" title="Forward" aria-label="Forward"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7"/></svg></button>
+          <button class="icon-button tb-icon" id="reload" type="button" title="Reload (Cmd+R)" aria-label="Reload"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.5H15"/></svg></button>
         </div>
         <input
           id="address"
@@ -33,8 +33,8 @@
           placeholder="Search or enter website"
         >
         <button class="go-button" type="submit" title="Go" aria-label="Go">→</button>
-        <button class="toolbar-button bookmark-toggle" id="bookmark-toggle" type="button" title="Bookmark this page (Cmd+D)" aria-label="Bookmark this page">☆</button>
-        <button class="toolbar-button network-mode-toggle" id="network-mode-toggle" type="button" aria-pressed="true" title="Offline mode: nothing leaves this computer. Click to go online.">Offline</button>
+        <button class="toolbar-button tb-icon bookmark-toggle" id="bookmark-toggle" type="button" title="Bookmark this page (Cmd+D)" aria-label="Bookmark this page"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3.5l2.4 5.1 5.6.7-4.1 3.9 1 5.5L12 16l-4.9 2.7 1-5.5L4 9.3l5.6-.7z"/></svg></button>
+        <button class="toolbar-button network-mode-toggle offline" id="network-mode-toggle" type="button" aria-pressed="true" aria-label="Network mode: Offline" title="Offline mode is on: Sovereign blocks web requests. Click to go Online.">Offline</button>
         <button class="toolbar-button ai-toggle" id="ai-toggle" type="button" title="AI Summary" aria-label="AI Summary">AI</button>
         <div class="ai-setup-chip" id="ai-setup-chip" hidden>
           <button class="ai-setup-main" id="ai-setup-main" type="button" title="AI setup status" aria-label="AI setup status">
@@ -43,12 +43,12 @@
           </button>
           <button class="ai-setup-action" id="ai-setup-action" type="button">Cancel</button>
         </div>
-        <button class="toolbar-button" id="search-open" type="button" title="Sovereign Search" aria-label="Sovereign Search">⌕</button>
-        <button class="toolbar-button download-toolbar-button" id="downloads-open" type="button" title="Downloads" aria-label="Downloads" aria-expanded="false">
-          ⇩
+        <button class="toolbar-button tb-icon" id="search-open" type="button" title="Sovereign Search" aria-label="Sovereign Search"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+        <button class="toolbar-button tb-icon download-toolbar-button" id="downloads-open" type="button" title="Downloads" aria-label="Downloads" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></svg>
           <span class="download-indicator" id="download-indicator" hidden></span>
         </button>
-        <button class="icon-button" id="settings-open" type="button" title="Settings" aria-label="Settings">⚙</button>
+        <button class="icon-button tb-icon" id="settings-open" type="button" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
       </form>
 
       <div class="status" id="status" role="status" aria-live="polite"></div>

@@ -3704,7 +3704,7 @@ function createTrustedInternalView(kind) {
 
 function internalTabTitle(kind) {
   if (kind === 'home') {
-    return 'Sovereign';
+    return 'New Tab';
   }
   if (kind === 'downloads') {
     return 'Downloads';

@@ -372,9 +372,10 @@ function renderNetworkMode(network) {
   networkModeToggle.textContent = offline ? 'Offline' : 'Online';
   networkModeToggle.classList.toggle('offline', offline);
   networkModeToggle.setAttribute('aria-pressed', offline ? 'true' : 'false');
+  networkModeToggle.setAttribute('aria-label', offline ? 'Network mode: Offline' : 'Network mode: Online');
   networkModeToggle.title = offline
-    ? 'Offline mode: nothing leaves this computer. Click to go online.'
-    : 'Online: websites and web search can use the internet. Click to go offline.';
+    ? 'Offline mode is on: Sovereign blocks web requests. Click to go Online.'
+    : 'Online mode is on: websites and web search can use the internet. Click to go Offline.';
   // A pending confirmation is cleared once the mode it asked for is reached.
   if (pendingNetworkAction && (pendingNetworkTarget === 'online' ? !offline : offline)) clearNetworkConfirm();
   // Asked only while Online and only until the user has chosen (the choice is saved).
@@ -438,7 +439,8 @@ function renderControls() {
   aiToggleButton.classList.toggle('active', Boolean(currentState.sidebarVisible));
   bookmarkToggleButton.disabled = !tab || !tab.bookmarkable;
   bookmarkToggleButton.classList.toggle('active', Boolean(tab?.bookmarked));
-  bookmarkToggleButton.textContent = tab?.bookmarked ? '★' : '☆';
+  // The star icon fills when .active is set (styles.css).
+  bookmarkToggleButton.setAttribute('aria-label', tab?.bookmarked ? 'Remove bookmark' : 'Bookmark this page');
   bookmarkToggleButton.title = tab?.bookmarked ? 'Remove bookmark (Cmd+D)' : 'Bookmark this page (Cmd+D)';
   findBar.hidden = !currentState.findBarVisible;
   renderNetworkMode(currentState.network);
@@ -463,9 +465,12 @@ function render(state) {
 
 function isOutsideTabBar(clientX, clientY, margin = DETACH_MARGIN) {
   const strip = tabsElement.getBoundingClientRect();
+  // The strip now shrinks to its tabs so + sits beside the last tab; the empty
+  // space to the right of the tabs still counts as tab bar, as it did before.
+  const right = tabsElement.parentElement?.getBoundingClientRect().right ?? strip.right;
   return (
     clientX < strip.left - margin ||
-    clientX > strip.right + margin ||
+    clientX > right + margin ||
     clientY < strip.top - margin ||
     clientY > strip.bottom + margin
   );

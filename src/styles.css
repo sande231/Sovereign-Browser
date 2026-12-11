@@ -169,7 +169,8 @@ button:disabled {
 }
 
 .tabs {
-  flex: 1 1 auto;
+  /* Shrinks to its tabs so the new-tab + sits right after the last tab. */
+  flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: end;
@@ -338,9 +339,60 @@ button:disabled {
 
 .new-tab {
   flex: 0 0 auto;
-  height: 29px;
-  width: 31px;
   margin-bottom: 1px;
+}
+
+/* Toolbar icon buttons: one size, quiet until hovered. */
+.top-row .tb-icon,
+.nav-row .tb-icon {
+  width: 32px;
+  min-width: 32px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+}
+
+.top-row .tb-icon:hover:not(:disabled),
+.nav-row .tb-icon:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--panel-soft);
+}
+
+.tb-icon svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.nav-row .tb-icon:disabled {
+  opacity: 0.35;
+}
+
+.nav-row .tb-icon.active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-strong);
+}
+
+.nav-row .bookmark-toggle.active {
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+}
+
+.bookmark-toggle.active svg {
+  fill: currentColor;
 }
 
 .address {
@@ -531,9 +583,26 @@ button:disabled {
 
 .network-mode-toggle {
   min-width: 64px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 0 10px;
   font-size: 12px;
   font-weight: 800;
+}
+
+/* Status dot: filled in Offline mode, hollow when Online. */
+.network-mode-toggle::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  opacity: 0.85;
+}
+
+.network-mode-toggle.offline::before {
+  background: currentColor;
 }
 
 .network-mode-toggle.offline {
@@ -2090,24 +2159,29 @@ button:disabled {
   align-content: start;
 }
 
+/* New Tab: search first, shortcuts directly below, a small tools row. */
 .newtab-page {
-  display: grid;
-  place-items: center;
-  padding: 42px 18px;
+  display: flex;
+  flex-direction: column;
+  /* Bottom padding is larger so the group sits a little above the middle;
+     margin: auto on the group keeps it scrollable when the window is short. */
+  padding: 28px 20px calc(28px + 12vh);
 }
 
 .newtab-center {
-  width: min(760px, 100%);
+  width: min(680px, 100%);
+  margin: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 28px;
+  gap: 22px;
 }
 
 .newtab-wordmark {
   color: var(--accent-strong);
-  font-size: clamp(42px, 8vw, 72px);
+  font-size: clamp(30px, 4.2vw, 40px);
   font-weight: 760;
+  line-height: 1;
   letter-spacing: 0;
 }
 
@@ -2115,7 +2189,7 @@ button:disabled {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .home-mode,
@@ -2132,6 +2206,11 @@ button:disabled {
 .search-mode {
   align-self: flex-start;
   margin: 8px 0 10px;
+}
+
+.home-mode {
+  gap: 2px;
+  padding: 3px;
 }
 
 .home-mode label,
@@ -2157,6 +2236,18 @@ button:disabled {
   font-weight: 800;
 }
 
+.home-mode span {
+  min-width: 76px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 750;
+}
+
+.home-mode label:hover input:not(:checked) + span {
+  color: var(--text);
+  background: var(--panel-soft);
+}
+
 .home-mode input:focus-visible + span,
 .search-mode input:focus-visible + span,
 .shortcut-open:focus-visible,
@@ -2178,42 +2269,104 @@ button:disabled {
   color: #ffffff;
 }
 
+/* Dark text on the accent reads well on both the light-theme green and the dark-theme mint. */
+.home-mode input:checked + span {
+  color: var(--bg);
+}
+
 .home-search-box {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 46px 92px;
-  gap: 10px;
-  padding: 11px;
+  grid-template-columns: minmax(0, 1fr) 38px 38px;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 7px 6px 6px;
   border: 1px solid var(--line);
-  border-radius: 22px;
+  border-radius: 999px;
   background: var(--panel);
-  box-shadow: 0 10px 28px rgba(30, 42, 44, 0.08);
+  box-shadow: 0 6px 20px rgba(30, 42, 44, 0.08);
 }
 
 .home-search-box.drag-over {
   border-color: var(--accent);
-  box-shadow: 0 0 0 4px var(--focus), 0 10px 28px rgba(30, 42, 44, 0.08);
+  box-shadow: 0 0 0 4px var(--focus), 0 6px 20px rgba(30, 42, 44, 0.08);
 }
 
 .home-search-box input {
   min-width: 0;
-  height: 48px;
-  padding: 0 15px;
+  height: 40px;
+  padding: 0 14px;
   border: 0;
   outline: 0;
-  border-radius: 16px;
+  border-radius: 999px;
   background: transparent;
   color: var(--text);
-  font-size: 17px;
+  font-size: 16px;
 }
 
-.home-attach-button {
-  width: 46px;
-  height: 48px;
-  min-width: 0;
+.home-search-box input::placeholder {
+  color: var(--muted);
+}
+
+.home-search-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus), 0 6px 20px rgba(30, 42, 44, 0.08);
+}
+
+.home-icon-button {
+  width: 38px;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 0;
-  border-radius: 16px;
-  font-size: 22px;
-  font-weight: 800;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+}
+
+.home-icon-button svg,
+.home-tool svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.home-attach-button:hover {
+  background: var(--panel-soft);
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.home-submit {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+
+.home-submit:hover {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+.home-icon-button:active {
+  transform: translateY(1px);
+}
+
+.home-model-status {
+  margin: 0 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.home-model-status[hidden] {
+  display: none;
 }
 
 .home-attachment-list {
@@ -2221,6 +2374,10 @@ button:disabled {
   flex-wrap: wrap;
   gap: 8px;
   min-height: 0;
+}
+
+.home-attachment-list:empty {
+  display: none;
 }
 
 .home-attachment-chip {
@@ -2266,26 +2423,18 @@ button:disabled {
 }
 
 .home-attachment-status {
-  min-height: 18px;
-  margin: -4px 8px 0;
+  margin: 0 16px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.4;
 }
 
-.home-image-entry {
-  display: flex;
-  justify-content: center;
-  margin-top: 10px;
+.home-attachment-status:empty {
+  display: none;
 }
 
 .home-attachment-status.error {
   color: var(--danger);
-}
-
-.home-search-box:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 4px var(--focus), 0 10px 28px rgba(30, 42, 44, 0.08);
 }
 
 .shortcuts {
@@ -2293,69 +2442,162 @@ button:disabled {
 }
 
 .shortcuts-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-  gap: 10px;
-}
-
-.shortcut-tile,
-.shortcut-add {
-  min-height: 72px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel);
-  box-shadow: var(--shadow);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
 }
 
 .shortcut-tile {
-  display: grid;
-  grid-template-rows: 1fr auto;
-  overflow: hidden;
+  position: relative;
+  width: 96px;
 }
 
 .shortcut-open,
-.shortcut-action,
 .shortcut-add {
-  border: 0;
+  width: 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
   background: transparent;
   color: var(--text);
 }
 
-.shortcut-open {
-  padding: 12px 10px 4px;
-  font-weight: 800;
-  overflow-wrap: anywhere;
+.shortcut-open:hover,
+.shortcut-add:hover {
+  background: var(--panel);
+  border-color: var(--line);
 }
 
-.shortcut-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 30px 30px minmax(0, 1fr);
-  gap: 1px;
-  padding: 0 6px 8px;
+.shortcut-icon {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel));
+  color: var(--accent-strong);
+  font-size: 18px;
+  font-weight: 760;
 }
 
-.shortcut-action {
-  min-width: 0;
-  min-height: 26px;
-  padding: 4px 5px;
-  border-radius: 7px;
+.shortcut-add .shortcut-icon {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  background: transparent;
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 22px;
+  font-weight: 500;
 }
 
-.shortcut-action:hover:not(:disabled) {
+.shortcut-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.shortcut-add .shortcut-name {
+  color: var(--muted);
+}
+
+.shortcut-menu-button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1;
+  opacity: 0;
+}
+
+.shortcut-tile:hover .shortcut-menu-button,
+.shortcut-menu-button:focus-visible,
+.shortcut-menu-button[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.shortcut-menu-button:hover,
+.shortcut-menu-button[aria-expanded="true"] {
   background: var(--panel-soft);
+  border-color: var(--line);
   color: var(--text);
 }
 
-.shortcut-action:disabled {
-  opacity: 0.35;
+.shortcut-menu {
+  position: absolute;
+  /* Opens below its tile so the tile's icon and name stay visible. */
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(calc(-50% + var(--menu-shift, 0px)));
+  z-index: 5;
+  min-width: 140px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
 }
 
-.shortcut-add {
+.shortcut-menu[hidden] {
+  display: none;
+}
+
+.shortcut-action {
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.shortcut-action:hover:not(:disabled),
+.shortcut-action:focus-visible {
+  background: var(--panel-soft);
+}
+
+.shortcut-action:disabled {
   color: var(--muted);
-  font-weight: 800;
+  opacity: 0.5;
+}
+
+/* Mint keyboard focus on the New Tab page. */
+.newtab-page .home-mode input:focus-visible + span,
+.newtab-page .shortcut-open:focus-visible,
+.newtab-page .shortcut-add:focus-visible,
+.newtab-page .shortcut-menu-button:focus-visible,
+.newtab-page .shortcut-action:focus-visible,
+.newtab-page .home-icon-button:focus-visible,
+.newtab-page .home-tool:focus-visible,
+.newtab-page .shortcut-editor input:focus-visible,
+.newtab-page .compact-action:focus-visible,
+.newtab-page .primary-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .shortcut-editor {
@@ -2411,6 +2653,51 @@ button:disabled {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.shortcut-editor-footer .primary-action {
+  width: auto;
+  min-width: 76px;
+}
+
+.home-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.home-tools[hidden] {
+  display: none;
+}
+
+.home-tool {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 13px 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.home-tool svg {
+  width: 16px;
+  height: 16px;
+  color: var(--accent-strong);
+}
+
+.home-tool:hover {
+  background: var(--panel-soft);
+  border-color: var(--line-strong);
+}
+
+.home-tool[hidden] {
+  display: none;
 }
 
 .settings-page,
@@ -2724,12 +3011,18 @@ button:disabled {
 }
 
 @media (max-width: 620px) {
-  .home-search-box {
-    grid-template-columns: 1fr;
+  .newtab-page {
+    padding: 20px 14px calc(20px + 6vh);
   }
 
-  .home-search-box .primary-action {
-    height: 42px;
+  .newtab-center {
+    gap: 18px;
+  }
+
+  .shortcut-tile,
+  .shortcut-open,
+  .shortcut-add {
+    width: 88px;
   }
 
   .ask-page {
