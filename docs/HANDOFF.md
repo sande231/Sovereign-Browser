@@ -12230,3 +12230,33 @@ Report: ~/sov-plans/phase4/followup-report.md. Evidence: ~/sov-plans/phase4/week
 - Claude's checks: npm run check exit 0. Under the lock at 15:30:41–15:30:45, find-state-cleanup and window-close-teardown passed once each.
 - Verdict: good. Staged: package.json, src/main.js, tests/electron/window-close-teardown.test.js, tests/electron/find-state-cleanup.test.js, plus docs/HANDOFF.md (this afternoon's entries, copied from ~/Sovereign-Browser).
 - Process note: Claude's first write of this entry used an unquoted heredoc, so the shell ran its backtick-quoted text. That ran `npm run check` once in ~/Sovereign-Browser (Node tests only, no Electron; the rebuilt files were identical, so there was no file change) and garbled the entry. It was rewritten at the time shown in the heading.
+
+
+### Phase 4 final manual test (automated), 2026-12-10, on `72ef28e` (Claude, recorded 21:00 EST)
+- **How:** Sandeep's 10 steps, driven through the real UI with Playwright (`~/sov-plans/manual-final/`: `run-final.js`, `lib.js`, `results.json`, `REPORT.md`, screenshots). Fresh copy of `~/sov-audit-base`, deleted afterwards; no test switches (app path = repo root, not packaged); under the heavy lock with `one_electron.sh`. SearXNG ran in Docker for steps 4–5 (images pinned, started with no pull); Docker Desktop was quit afterwards, as found. Kiwix stayed off, and "Use local knowledge" was off.
+- **Step wording corrected by Sandeep before the final run:** step 2 = 1B default and selected, the stock 3B listed as optional (in the list since 6b2ec6b, 22 Sep), no fine-tuned model, no Load model / Check files / Delete model files buttons; step 7 = a second window by dragging a tab out (the app has no Cmd+N).
+- **Final run: attempt 5, 20:52–20:54, all 10 PASS.**
+  1. Opened in 0.4 s, Offline; the app's only on-screen window was the main window (no "reopen windows?" prompt).
+  2. Exactly 1B (selected) and 3B; none of the three buttons; Start setup and Cancel setup only (greyed).
+  3. Offline answer; receipt "Offline: 0 external requests · AI generated locally"; no TCP connections from the app beyond loopback.
+  4. Online "Why is the sky blue?": citations [1] [3], trust label "Source excerpts: …"; 5 receipt rows, all labelled (search, source-page); no model-download rows; "No data sent to cloud AI services".
+  5. Compared with `docs/images/07-source-excerpts.png`: same note wording, date line, numbered sources, options row and six buttons. Differences are setting or state only: "Page text" instead of "Web · Page text" (the prefix appears only with local knowledge on, `src/ask.js:611`), the Kiwix hint and the status text (both older than the image). Light vs dark ignored by Sandeep's instruction. No refresh; README caption still right.
+  6. Mental-health question: "I didn't search the web: …" plus "Search anyway…"; receipt blocked, nothing sent; question not in any receipt.
+  7. 3 tabs opened, one closed (6 → 5); second window opened by dragging a tab out and closed; Find 1/1 on example.com; tab closed; 0 dialogs, 0 error lines.
+  8. `app.quit()` (what Cmd+Q runs) while the answer was still being written: exit code 0 in 88 ms; 0 dialogs, 0 errors.
+  9. Relaunch: opened in 0.5 s, one window; quit, code 0 in 70 ms.
+  10. No new Electron crash reports; no native dialogs in the whole run.
+- **Attempts 1–4** (kept in `attempt1/`–`attempt4/`) stopped on the step 2 wording (attempt 1, decided by Sandeep) and on driver errors (citations read without their buttons; the wrong window closed, Electron lists the newest first; the menu Quit item can't be fired from a script, shown by a diagnostic: no before-quit). No attempt had crash reports or dialogs.
+- **Finding (step 7, pre-existing since 6b2ec6b):** closing a window destroys its tabs and sidebar but not its toolbar page (`destroyWindowTabs`, `src/main.js:4326`); toolbar pages before/after closing the second window 2/2 (expected 2/1). No visible effect. Planned in `fix/teardown-cleanup-2` (below).
+- **Observation, by design:** the Find bar belongs to the window, so it stays open after its tab closes.
+
+### Phase 4 DONE (Sandeep, 2026-12-10)
+- Manual test passed (attempt 5, main `72ef28e`). **Phase 4 is done.**
+- Outcome: no fine-tuned model ships (Option A; no candidate met §6a); the verified, receipted optional-model feature is merged and hidden (`TEXT_MODEL = null`); the quit-crash fix (#25), week 2 (#26), paper draft (#27), README (#28) and teardown follow-up (#29) are merged; director report final (`~/sov-plans/phase4/director-report-FINAL-20261210.md`).
+- Clean-up (Claude, 21:00): worktrees `~/Sovereign-Browser-followup` and `~/Sovereign-Browser-paper` removed (the paper worktree's only extra file was the untracked director report, identical to the FINAL copy above); all local branches merged into main deleted (their GitHub copies kept). Local: `main` only, plus this branch.
+
+### PLAN: `fix/teardown-cleanup-2` (Claude, 2026-12-10 21:00 EST). NOT APPROVED
+- Full plan: `~/sov-plans/cleanup2/teardown-cleanup-2-plan.md`; Codex task: `~/sov-plans/cleanup2/codex-task.md`. For tomorrow morning, after Sandeep's "approved".
+- 1. Toolbar page leak: destroy `state.uiView.webContents` at the end of `destroyWindowTabs`, like the sidebar's. Test `window-close-toolbar`: drag a tab into a second window, close it, observe the live toolbar pages drop from 2 to 1.
+- 2. tabSnapshot guard: read `isLoading` and history only if the tab's page is alive (else false). Test `tab-snapshot-missing-page`: destroy the home tab's page, then open Downloads and call getState; no TypeError, tab listed with loading false.
+- Done = both tests fail without their fix and pass with it; both 10/10 and window-close-teardown 10/10; seven related suites once each; `npm run check` 0; no new crash reports. Same rules as fix/teardown-followup (own worktree, lock and `one_electron.sh`, no test edits or timeout raises, no commits).
