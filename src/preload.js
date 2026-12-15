@@ -244,6 +244,25 @@ contextBridge.exposeInMainWorld('sovereign', {
       save: image => ipcRenderer.invoke('image-engine:save', { width: image?.width, height: image?.height, rgba: image?.rgba })
     }
   } : {}),
+  // Research projects and citation export (main accepts these from the Ask AI tab only).
+  ...(location.host === 'ask' ? {
+    research: {
+      list: () => ipcRenderer.invoke('research:list'),
+      create: name => ipcRenderer.invoke('research:create', name),
+      rename: (id, name) => ipcRenderer.invoke('research:rename', id, name),
+      remove: id => ipcRenderer.invoke('research:delete', id),
+      addSources: (id, sources, chatId) => ipcRenderer.invoke('research:add-sources', id, sources, chatId),
+      removeAll: () => ipcRenderer.invoke('research:delete-all'),
+      removeSource: (id, itemId) => ipcRenderer.invoke('research:remove-source', id, itemId),
+      // target: { projectId } for a project, or { chatId } for an answer's sources (main reads only their address, title and access date).
+      saveCitations: (format, sources, target) => ipcRenderer.invoke('research:save-citations', { format, sources, chatId: target?.chatId, projectId: target?.projectId }),
+      onChanged: callback => {
+        const listener = (_event, snapshot) => callback(snapshot);
+        ipcRenderer.on('research:changed', listener);
+        return () => ipcRenderer.removeListener('research:changed', listener);
+      }
+    }
+  } : {}),
   // Phase 3e (F10): the new tab page's "Create an image" (main accepts it from the new tab only).
   ...(location.host === 'newtab' ? {
     imagePage: { open: () => ipcRenderer.invoke('image:open') }

@@ -1937,6 +1937,117 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+/* Research projects and citation controls (research-ui.js). */
+.research-panel {
+  max-height: min(40vh, 360px);
+  overflow: auto;
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  padding: 10px;
+}
+
+.research-panel[hidden] {
+  display: none;
+}
+
+.research-heading {
+  margin: 0;
+}
+
+.research-help,
+.research-empty,
+.research-notice,
+.research-label,
+.research-item-site,
+.research-project-count {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.research-create,
+.research-tools,
+.research-cite,
+.research-project-head,
+.research-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.research-tools {
+  margin-top: 8px;
+}
+
+.research-input,
+.research-select {
+  min-width: 0;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 0 8px;
+  color: var(--text);
+  background: var(--panel-soft);
+  font-size: 12px;
+}
+
+.research-input {
+  flex: 1 1 180px;
+}
+
+.research-list {
+  display: grid;
+  gap: 7px;
+}
+
+.research-project {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-soft);
+}
+
+.research-project-name {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.research-items {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.research-item-title {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.research-item-title:focus-visible,
+.research-input:focus-visible,
+.research-select:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .media-results {
   display: grid;
   gap: 10px;

@@ -44,6 +44,10 @@ const {
 const privacyReceipts = require('./privacy-receipt');
 const { createPermissionController } = require('./permission-policy');
 const { createChatStore, legacyChatIds, parseLegacyChats } = require('./chat-store');
+const { createResearchStore, ResearchStoreError } = require('./research-store');
+const citationFormat = require('./citation-format');
+const researchProvenance = require('./research-provenance');
+const RESEARCH_STRINGS = require('./research-strings');
 const { testHook, auditHook, ignoredTestSwitches } = require('./test-hooks');
 const { checkSender } = require('./ipc-policy');
 const APP_PATH = app.getAppPath();
@@ -5715,6 +5719,10 @@ handleTrusted('privacy:start-activity', {}, (event, request) => {
   if (!receiptId) {
     throw new Error('Privacy receipt activity is missing an id.');
   }
+  if (tab.kind === 'ask') {
+    noteAskChat(event.sender, input.chatId);
+    noteResearchCrisis(input.chatId, input.query);
+  }
   const receiptType = input.type === 'search' ? 'search' : 'ask';
   const receipt = privacyReceipts.createReceipt({
     id: receiptId,
@@ -5729,7 +5737,7 @@ handleTrusted('privacy:start-activity', {}, (event, request) => {
   assignPrivacyReceiptToSender(event.sender, receipt.id);
   if (input.purpose === 'saved-chat-media' && Array.isArray(input.thumbnailUrls)) {
     const saved = chatStore().list().find(chat => chat.id === input.chatId);
-    if (saved) rememberAllowedSearch(event.sender, receiptId, saved.messages.flatMap(message => message.mediaResults || []), true);
+    if (saved) rememberAllowedSearch(event.sender, receiptId, saved.messages.flatMap(message => message.mediaResults || []), true, input.chatId, false);
     for (const url of input.thumbnailUrls.filter(value => typeof value === 'string').slice(0, 200)) {
       thumbnailReceipts.remember(urlKey(url, String(event.sender.id)), receipt.id);
     }
@@ -6067,6 +6075,7 @@ function knowledgeGate(event, input, question) {
   if (findTabBySender(event.sender).tab?.kind !== 'ask' ||
       !input.chatId ||
       typeof input.chatId !== 'string') throw new Error('Local knowledge requires an Ask chat.');
+  noteAskChat(event.sender, input.chatId);
   // Crisis classification precedes service availability and every local request.
   knowledgeChatIsSensitive(input.chatId, question);
   const crisis = sensitiveGate(event.sender, question, {
@@ -6178,6 +6187,7 @@ async function handleKnowledgeSearch(event, input = {}, local = {}) {
       urls: new Set(results.map(item => item.url))
     });
     while (allowedKnowledgeRequests.size > 100) allowedKnowledgeRequests.delete(allowedKnowledgeRequests.keys().next().value);
+    noteServedSources(event.sender, input.chatId, results, 'local');
     return {
       ok: true,
       results,
@@ -6231,6 +6241,7 @@ async function handleKnowledgeReadSources(event, input = {}) {
         partial: extracted.partial
       });
     }
+    noteServedSources(event.sender, input.chatId, sources, 'local');
     return {
       ok: true,
       sources
@@ -6410,15 +6421,24 @@ handleTrusted('knowledge:update-settings', {}, (event, patch = {}) => {
   };
 });
 
-// Grants are scoped to the sender, bounded and expire; reading consumes a grant.
+// Grants are scoped to the sender, bounded and expire; reading consumes a grant. A grant also keeps
+// the chat the search was for and main's own results (Codex review 2, finding 1, 2026-12-15): Ask
+// AI reads only with that chat, and the pages are read from main's results, not the page's copy.
+// readable: false for a grant whose results come from the page (a reopened saved chat's image
+// results): it allows image previews only, never reading pages (Codex review 3, finding 1).
 const allowedSearchRequests = new Map();
 const allowedMediaUrls = new Map();
-function rememberAllowedSearch(sender, requestId, results, media = false) {
+function rememberAllowedSearch(sender, requestId, results, media = false, chatId = '', readable = true) {
   const now = Date.now();
   for (const [key, grant] of allowedSearchRequests) if (grant.expires <= now) allowedSearchRequests.delete(key);
   for (const [key, grant] of allowedMediaUrls) if (grant.expires <= now) allowedMediaUrls.delete(key);
   const expires = now + 5 * 60 * 1000;
-  allowedSearchRequests.set(requestId, { senderId: sender.id, expires, urls: new Set((results || []).map(item => item.url)) });
+  const byUrl = new Map();
+  for (const item of results || []) if (item && typeof item.url === 'string' && !byUrl.has(item.url)) byUrl.set(item.url, item);
+  allowedSearchRequests.set(requestId, {
+    senderId: sender.id, expires, urls: new Set(byUrl.keys()), results: byUrl,
+    chatId: typeof chatId === 'string' ? chatId : '', readable: readable === true
+  });
   if (media) for (const item of results || []) for (const url of [item.mediaUrl, item.originalMediaUrl, item.thumbnailUrl, item.downloadUrl]) {
     if (url) allowedMediaUrls.set(urlKey(url, String(sender.id)), { expires, senderId: sender.id });
   }
@@ -6437,6 +6457,125 @@ const FIXED_CRISIS_REPLIES = () => [sensitiveGuard.CRISIS_REPLY, sensitiveGuard.
 function lockChat(chatId) {
   const id = String(chatId || '').slice(0, 100);
   if (id) lockedChatIds.add(id);
+}
+
+// Chats each Ask tab has named in a request main handled (web search, local knowledge). Adding
+// sources to a project must name one of these or a saved chat, so an invented ID is refused
+// (Codex review finding 1, 2026-12-14). Known limitation, shared with the web search lock: the page
+// still says which of its own chats the sources came from; main does not track conversations.
+const askChatsBySender = new Map();
+const MAX_ASK_CHATS_PER_TAB = 200;
+
+function noteAskChat(sender, chatId) {
+  // A longer ID is refused, not shortened, so two chats can't share an entry (Codex review 2).
+  const id = researchProvenance.chatIdOf(chatId);
+  if (!id || !sender || typeof sender.id !== 'number') return;
+  let seen = askChatsBySender.get(sender.id);
+  if (!seen) {
+    seen = new Set();
+    const senderId = sender.id;
+    askChatsBySender.set(senderId, seen);
+    sender.once?.('destroyed', () => askChatsBySender.delete(senderId));
+  }
+  seen.delete(id);
+  seen.add(id);
+  if (seen.size > MAX_ASK_CHATS_PER_TAB) seen.delete(seen.values().next().value);
+}
+
+function askChatKnown(sender, chatId) {
+  if (askChatsBySender.get(sender?.id)?.has(chatId)) return true;
+  try {
+    return chatStore().list().some(chat => chat.id === chatId);
+  } catch {
+    return false;
+  }
+}
+
+// Research projects use main's own copy of every source it returns to an Ask AI tab (Codex review
+// blockers 1–2, 2026-12-15): research-provenance.js. Recorded below where search and local
+// knowledge results go back to the page; cleared when the tab closes.
+const servedResearchSources = researchProvenance.createServedSources();
+const servedResearchTabs = new Set();
+
+function noteServedSources(sender, chatId, items, origin) {
+  if (!sender || typeof sender.id !== 'number' || findTabBySender(sender).tab?.kind !== 'ask') return;
+  if (!servedResearchTabs.has(sender.id)) {
+    const senderId = sender.id;
+    servedResearchTabs.add(senderId);
+    sender.once?.('destroyed', () => {
+      servedResearchTabs.delete(senderId);
+      servedResearchSources.forget(senderId);
+    });
+  }
+  servedResearchSources.note(sender.id, chatId, items, origin);
+}
+
+// The entries to add or cite: main's record for this tab's chat, else main's copy in that saved
+// chat. Null if any requested source is unknown (never served, dropped out of the record, a title
+// main never returned for that address, or invented).
+function researchSourcesFor(sender, chatId, list) {
+  return researchProvenance.resolveSources(list, {
+    max: MAX_CITATION_SOURCES,
+    served: url => servedResearchSources.versions(sender.id, chatId, url),
+    saved: () => {
+      try {
+        return researchProvenance.savedChatSources(chatStore().list().find(chat => chat.id === chatId));
+      } catch {
+        return new Map();
+      }
+    }
+  });
+}
+
+// Crisis check for research projects only (S1), decided by main: its own classifier on every
+// question text it is given for a chat (privacy:start-activity; search and local knowledge lock
+// through sensitiveGate), plus the saved chat's own questions. It does not change the web search lock.
+const researchCrisisChats = new Set();
+
+function noteResearchCrisis(chatId, text) {
+  const id = researchProvenance.chatIdOf(chatId);
+  if (id && typeof text === 'string' && sensitiveGuard.classifyQuestion(text).level === 'crisis') researchCrisisChats.add(id);
+}
+
+function researchChatBlocked(chatId) {
+  if (chatIsLocked(chatId) || researchCrisisChats.has(chatId)) return true;
+  try {
+    const store = chatStore();
+    // A saved-chats file that exists but isn't a valid chat list (or has entries that aren't) may
+    // hold this chat's crisis questions: refuse (Codex review 2, finding 3). No file is fine.
+    if (store.status().unreadable) return true;
+    const saved = store.list().find(chat => chat.id === chatId);
+    return Boolean(saved?.messages.some(message => message?.role === 'user' && typeof message.content === 'string' &&
+      sensitiveGuard.classifyQuestion(message.content).level === 'crisis'));
+  } catch {
+    // A saved-chats file that can't be read can't show the chat was safe: refuse.
+    return true;
+  }
+}
+
+// The chat as saved: research sources (for Add to project and Save citations after reopening) are
+// main's own copy, never the page's (Codex review 2, finding 2; Sandeep approved the storage change,
+// 2026-12-15). None for a crisis conversation: main's checks above, or this save's own questions,
+// flag or fixed reply. Earlier copies of the same saved chat are kept; a long or missing ID gets none.
+function savedChatWithResearchSources(sender, chat) {
+  const id = researchProvenance.chatIdOf(chat?.id);
+  const messages = Array.isArray(chat?.messages) ? chat.messages : [];
+  const blocked = !id || chat.webLocked === true || researchChatBlocked(id) ||
+    messages.some(message => FIXED_CRISIS_REPLIES().includes(message?.content) ||
+      (message?.role === 'user' && typeof message.content === 'string' && sensitiveGuard.classifyQuestion(message.content).level === 'crisis'));
+  let previous = null;
+  if (!blocked) {
+    try {
+      previous = chatStore().list().find(saved => saved.id === id) || null;
+    } catch {
+      previous = null;
+    }
+  }
+  return researchProvenance.researchSourcesForChat(chat, {
+    blocked,
+    served: url => servedResearchSources.versions(sender.id, id, url),
+    previous
+  });
 }
 
 function chatIsLocked(chatId) {
@@ -6462,6 +6601,9 @@ function refuseLockedChat(sender, tab, input, url) {
   if (tab?.kind !== 'ask' || fromDataset) return null;
   const chatId = typeof input.chatId === 'string' ? input.chatId.slice(0, 100) : '';
   if (!chatId) throw new Error('Ask AI web requests must name their chat.');
+  // The full ID: a longer one is not added to the tab's chats (Codex review 3, finding 2). The lock
+  // check keeps the shortened ID, as before.
+  noteAskChat(sender, input.chatId);
   if (!chatIsLocked(chatId)) return null;
   const receipt = privacyReceipts.createReceipt({ type: 'ask', label: 'Web search off', query: '', chatId, localOnly: true });
   privacyReceipts.addEntry(receipt.id, { category: 'locked', url: url || searchSettings.endpoint });
@@ -6545,7 +6687,8 @@ async function handleSearchQuery(event, request) {
       signal: controller.signal,
       fetchImpl: makeReceiptFetch(receipt.id, 'search', `${gate.sensitiveOverride ? 'Search query (sent after a sensitive-topic warning, chosen by you)' : 'Search query'}: ${query}`)
     });
-    rememberAllowedSearch(event.sender, requestId, result.results);
+    rememberAllowedSearch(event.sender, requestId, result.results, false, input.chatId);
+    noteServedSources(event.sender, input.chatId, result.results, 'web');
     recordSearxngForwardingSafely(receipt.id, result);
     pushSearchActivity(requestActivityEntry({
       endpoint,
@@ -6611,7 +6754,7 @@ async function handleMediaSearch(event, request) {
     assignPrivacyReceiptToSender(event.sender, receipt.id);
     const fixtureResult = mediaFixtureResults(query, category);
     if (fixtureResult) {
-      rememberAllowedSearch(event.sender, requestId, fixtureResult.results, true);
+      rememberAllowedSearch(event.sender, requestId, fixtureResult.results, true, input.chatId);
       for (const item of fixtureResult.results) {
         if (item.thumbnailUrl) thumbnailReceipts.remember(urlKey(item.thumbnailUrl, String(event.sender.id)), receipt.id);
       }
@@ -6634,7 +6777,7 @@ async function handleMediaSearch(event, request) {
       signal: controller.signal,
       fetchImpl: makeReceiptFetch(receipt.id, 'search', `${gate.sensitiveOverride ? 'Search query (sent after a sensitive-topic warning, chosen by you)' : 'Media search query'}: ${query}`)
     });
-    rememberAllowedSearch(event.sender, requestId, result.results, true);
+    rememberAllowedSearch(event.sender, requestId, result.results, true, input.chatId);
     for (const item of result.results) {
       if (item.thumbnailUrl) thumbnailReceipts.remember(urlKey(item.thumbnailUrl, String(event.sender.id)), receipt.id);
     }
@@ -6771,8 +6914,13 @@ async function handleReadSources(event, request) {
   }
 
   const grant = allowedSearchRequests.get(requestId);
-  if (!grant || grant.senderId !== event.sender.id || grant.expires <= Date.now()) throw new Error('Source reading requires an allowed search.');
-  if (!Array.isArray(input.results) || input.results.some(item => !grant.urls.has(item.url))) throw new Error('Source URL was not returned by the allowed search.');
+  if (!grant || grant.senderId !== event.sender.id || grant.expires <= Date.now() || !grant.readable) throw new Error('Source reading requires an allowed search.');
+  if (!Array.isArray(input.results) || input.results.some(item => !grant.urls.has(item?.url))) throw new Error('Source URL was not returned by the allowed search.');
+  // Ask AI reads a search's pages only for the chat that searched (finding 1): sources can't be moved
+  // to another chat, such as from a crisis chat to an ordinary one.
+  if (tab.kind === 'ask' && (typeof input.chatId === 'string' ? input.chatId : '') !== grant.chatId) throw new Error('Source reading requires an allowed search for this chat.');
+  // Main's own results for the requested addresses: titles and snippets the page sends are not used.
+  const grantedResults = input.results.map((item, index) => ({ ...grant.results.get(item.url), id: Number.isInteger(item.id) ? item.id : index + 1 }));
   allowedSearchRequests.delete(requestId);
   const controller = new AbortController();
   activeSearchRequests.set(requestId, controller);
@@ -6789,20 +6937,23 @@ async function handleReadSources(event, request) {
           query: '', chatId: input.chatId
         });
     assignPrivacyReceiptToSender(event.sender, receipt.id);
-    return {
-      ...(await readSourcePages({
-        question: input.question,
-        results: input.results,
-        signal: controller.signal,
-        onActivity: entry => pushSearchActivity(entry),
-        fetchImpl: (url, options) => gatedSafeFetch(url, {
-          ...options,
-          onHop: hop => privacyReceipts.addEntry(receipt.id, {
-            category: 'source-page', method: 'GET', url: hop.url,
-            whatWasSent: `page fetch – no query or AI output sent${hop.index ? ` (redirect from ${hop.fromHost})` : ''}`
-          })
+    const bundle = await readSourcePages({
+      question: input.question,
+      results: grantedResults,
+      signal: controller.signal,
+      onActivity: entry => pushSearchActivity(entry),
+      fetchImpl: (url, options) => gatedSafeFetch(url, {
+        ...options,
+        onHop: hop => privacyReceipts.addEntry(receipt.id, {
+          category: 'source-page', method: 'GET', url: hop.url,
+          whatWasSent: `page fetch – no query or AI output sent${hop.index ? ` (redirect from ${hop.fromHost})` : ''}`
         })
-      })),
+      })
+    });
+    // Not recorded if the chat was locked while the pages were read.
+    if (tab.kind === 'ask' && !chatIsLocked(input.chatId)) noteServedSources(event.sender, input.chatId, bundle?.sources, 'web');
+    return {
+      ...bundle,
       activity: searchActivityEvents.slice(-30)
     };
   } catch (error) {
@@ -6930,20 +7081,22 @@ function broadcastSavedChats() {
 }
 
 // Returns true only when the user picked Delete. Every other answer keeps the chats.
-async function confirmChatDeletion(state, { message, keepLabel }) {
+// note: an extra paragraph under the detail (Clear history uses it to say what it keeps).
+async function confirmChatDeletion(state, { message, keepLabel, note = '' }) {
   // Test-only (ignored when packaged): skip the dialog. Read on every call so one test can
   // answer both ways.
   const testAnswer = hook('SOVEREIGN_CHAT_DELETE_TEST_ANSWER');
   if (['delete', 'keep'].includes(testAnswer)) {
     return testAnswer === 'delete';
   }
+  // Honest scope: Sovereign removes its own copy. Chromium's own files and the disk are
+  // outside its control, so there is no promise of secure erase.
+  const detail = "They will be deleted from Sovereign's storage. Chromium may keep fragments in its internal files until it cleans them up. Copies you exported, and system backups or snapshots, are not affected.";
   const options = {
     type: 'question',
     title: 'Saved chats',
     message,
-    // Honest scope: Sovereign removes its own copy. Chromium's own files and the disk are
-    // outside its control, so there is no promise of secure erase.
-    detail: "They will be deleted from Sovereign's storage. Chromium may keep fragments in its internal files until it cleans them up. Copies you exported, and system backups or snapshots, are not affected.",
+    detail: note ? `${detail}\n\n${note}` : detail,
     buttons: [keepLabel, 'Delete'],
     defaultId: 0,
     cancelId: 0,
@@ -7060,7 +7213,7 @@ function finishPendingLegacyChatDelete() {
 //   3. the deletion (ids, and "delete legacy chats") is recorded before any data is touched;
 //   4. saved-chats.json is removed;
 //   5. the legacy key is removed. If that fails, nothing is restored: it stays pending.
-async function deleteAllSavedChats(state, { message, keepLabel }) {
+async function deleteAllSavedChats(state, { message, keepLabel, note = () => '' }) {
   let legacy = { found: false, chats: [] };
   let legacyUnknown = false;
   try {
@@ -7082,7 +7235,7 @@ async function deleteAllSavedChats(state, { message, keepLabel }) {
   if (!status.hasData) {
     return { status, confirmed: false };
   }
-  if (!(await confirmChatDeletion(state, { message: message(status), keepLabel }))) {
+  if (!(await confirmChatDeletion(state, { message: message(status), keepLabel, note: note() }))) {
     return { status, confirmed: false };
   }
   chatStore().clear({ legacy: true, extraIds: legacyIds });
@@ -7115,7 +7268,7 @@ handleTrusted('chats:save', {}, (event, chat) => {
   });
   if ((needsConsent || pendingChatConsents.has(chat?.id)) && chat?.saveConsent !== true) return { ok: false, needsConsent: true };
   if (chat?.webLocked === true || (Array.isArray(chat?.messages) && chat.messages.some(message => FIXED_CRISIS_REPLIES().includes(message?.content)))) lockChat(chat.id);
-  chatStore().save(chat);
+  chatStore().save(savedChatWithResearchSources(event.sender, chat));
   if (chat?.saveConsent === true) pendingChatConsents.delete(chat.id);
   return broadcastSavedChats();
 });
@@ -7126,12 +7279,25 @@ handleTrusted('chats:delete', {}, (event, id) => {
   return broadcastSavedChats();
 });
 
+// Clear history keeps research projects, and its dialog says so whenever a project file exists
+// (Sandeep, 2026-12-13). If the file can't be read, the count-free wording is used: it still exists.
+function clearHistoryProjectsNote() {
+  try {
+    const status = researchStore().status();
+    return status.hasData ? RESEARCH_STRINGS.clearHistoryProjectsNote(status.unreadable ? 0 : status.count) : '';
+  } catch (error) {
+    console.log(`[Sovereign] could not check research projects for Clear history: ${error.message}`);
+    return RESEARCH_STRINGS.clearHistoryProjectsNote(0);
+  }
+}
+
 // Clear history: always physical cleanup once confirmed, even if the file cannot be parsed.
 handleTrusted('chats:clear', {}, async event => {
   const { state } = chatSenderTab(event, ['ask']);
   const result = await deleteAllSavedChats(state, {
     message: status => `Delete ${savedChatsText(status)} from Sovereign's storage?`,
-    keepLabel: 'Cancel'
+    keepLabel: 'Cancel',
+    note: clearHistoryProjectsNote
   });
   if (!result.confirmed) {
     return { deleted: 0, canceled: result.status.hasData, ...savedChatSnapshot() };
@@ -7144,7 +7310,10 @@ handleTrusted('chats:clear', {}, async event => {
 // while a legacy delete is pending, and never a deleted id (see chat-store.js).
 handleTrusted('chats:import-legacy', {}, (event, chats) => {
   chatSenderTab(event, ['ask']);
-  chatStore().importLegacy(Array.isArray(chats) ? chats : []);
+  // Imported chats get no research sources: only chats:save writes main's copy (Codex review 2,
+  // finding 2), so the page can't import its own.
+  const stripped = (Array.isArray(chats) ? chats : []).map(chat => researchProvenance.researchSourcesForChat(chat, { blocked: true }));
+  chatStore().importLegacy(stripped);
   return broadcastSavedChats();
 });
 
@@ -7174,6 +7343,143 @@ handleTrusted('chats:offer-delete-on-disable', {}, async event => {
   }
   privacyReceipts.deleteReceipts(receipt => receipt.chatId || receipt.sensitiveOverride);
   return { count, unreadable, deleted: count, cleared: true, legacyPending: result.legacyPending };
+});
+
+// Research projects: one file in the user-data folder, owned by the main process (see
+// research-store.js). Ask AI tabs only. Local file I/O only; no network request, so nothing to add
+// to the Privacy Receipt, and it works the same in Offline mode.
+let researchStoreInstance = null;
+function researchStore() {
+  if (!researchStoreInstance) {
+    researchStoreInstance = createResearchStore({ directory: app.getPath('userData') });
+  }
+  return researchStoreInstance;
+}
+
+function researchSnapshot() {
+  const { unreadable, hasData } = researchStore().status();
+  let projects = [];
+  // A file that can't be read (for example no permission) shows as unreadable, so Delete all is
+  // offered; creating or changing a project still fails rather than replace it unseen.
+  try { projects = researchStore().list(); } catch { projects = []; }
+  return { projects, unreadable, hasData };
+}
+
+function broadcastResearch() {
+  const snapshot = researchSnapshot();
+  for (const state of windows.values()) {
+    for (const tab of state.tabs.values()) {
+      if (tab.kind === 'ask' && !tab.view.webContents.isDestroyed()) {
+        tab.view.webContents.send('research:changed', snapshot);
+      }
+    }
+  }
+  return snapshot;
+}
+
+// Expected problems (empty name, limits, a project deleted in another tab) come back as a code
+// the page turns into text; anything else is an IPC error.
+function researchAction(change) {
+  try {
+    const result = change();
+    return { ok: true, result, ...broadcastResearch() };
+  } catch (error) {
+    if (error instanceof ResearchStoreError) {
+      return { ok: false, code: error.code, max: error.max, ...researchSnapshot() };
+    }
+    throw error;
+  }
+}
+
+const RESEARCH_POLICY = { tabKinds: ['ask'] };
+const MAX_CITATION_FILE_CHARS = 2 * 1024 * 1024;
+const MAX_CITATION_SOURCES = 1000;
+handleTrusted('research:list', RESEARCH_POLICY, () => researchSnapshot());
+handleTrusted('research:create', RESEARCH_POLICY, (_event, name) => researchAction(() => researchStore().create(name).id));
+handleTrusted('research:rename', RESEARCH_POLICY, (_event, id, name) => researchAction(() => researchStore().rename(id, name).id));
+handleTrusted('research:delete', RESEARCH_POLICY, (_event, id) => researchAction(() => researchStore().remove(id).length));
+// A crisis conversation's sources are never added to a project (Sandeep, S1); main decides that
+// (researchChatBlocked above). The page names its chat and the addresses to add; main adds its own
+// record of those sources (researchSourcesFor above), never the page's fields. Without a chat name,
+// with a chat this tab never used and that isn't saved, or with any address main doesn't hold for
+// that chat, nothing is added.
+handleTrusted('research:add-sources', RESEARCH_POLICY, (event, id, sources, chatId) => {
+  const chat = researchProvenance.chatIdOf(chatId);
+  const refused = () => ({ ok: false, code: 'add-unavailable', ...researchSnapshot() });
+  if (!chat || !askChatKnown(event.sender, chat) || researchChatBlocked(chat)) return refused();
+  const entries = researchSourcesFor(event.sender, chat, sources);
+  if (!entries) return refused();
+  return researchAction(() => researchStore().addSources(id, entries));
+});
+handleTrusted('research:remove-source', RESEARCH_POLICY, (_event, id, itemId) => researchAction(() => researchStore().removeSource(id, itemId).id));
+
+// Delete all projects (Sandeep, S5): asks first in a native dialog, like Clear history for chats.
+// Any answer other than Delete keeps the projects. Removes the file whatever it holds.
+handleTrusted('research:delete-all', RESEARCH_POLICY, async event => {
+  const status = researchStore().status();
+  if (!status.hasData) return { ok: true, deleted: 0, ...researchSnapshot() };
+  const options = {
+    type: 'question',
+    title: RESEARCH_STRINGS.deleteAllTitle,
+    message: RESEARCH_STRINGS.deleteAllMessage(status.count),
+    detail: RESEARCH_STRINGS.deleteAllDetail,
+    buttons: [RESEARCH_STRINGS.cancel, RESEARCH_STRINGS.deleteAllConfirm],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  };
+  const state = findWindowStateBySender(event.sender);
+  const parent = state?.window && !state.window.isDestroyed() ? state.window : null;
+  const answer = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+  if (answer.response !== 1) return { ok: false, canceled: true, ...researchSnapshot() };
+  const deleted = researchStore().deleteAll();
+  return { ok: true, deleted, ...broadcastResearch() };
+});
+
+// Writes a citation file to a place the user picks. Main formats it itself (citation-format.js)
+// from its own copy of the sources: a project's stored items ({ projectId }), or the sources main
+// returned for an answer's chat ({ chatId, sources }, of which only the addresses are read).
+// Nothing the page writes into a title or other field reaches the file (Codex review blocker 2).
+handleTrusted('research:save-citations', RESEARCH_POLICY, async (event, request) => {
+  const format = citationFormat.FORMATS[request?.format];
+  if (!format || !Object.hasOwn(citationFormat.FORMATS, request.format)) return { ok: false, code: 'save-failed' };
+  let sources = null;
+  if (typeof request.projectId === 'string' && request.projectId) {
+    try {
+      sources = researchStore().list().find(project => project.id === request.projectId)?.items || null;
+    } catch {
+      sources = null;
+    }
+  } else {
+    const chat = researchProvenance.chatIdOf(request.chatId);
+    if (chat && askChatKnown(event.sender, chat)) sources = researchSourcesFor(event.sender, chat, request.sources);
+  }
+  if (!Array.isArray(sources) || !sources.length) return { ok: false, code: 'save-failed' };
+  let text = '';
+  try {
+    text = citationFormat.formatCitations(sources, request.format);
+  } catch {
+    return { ok: false, code: 'save-failed' };
+  }
+  if (!text || text.length > MAX_CITATION_FILE_CHARS) return { ok: false, code: 'save-failed' };
+  const state = findWindowStateBySender(event.sender);
+  const options = {
+    title: RESEARCH_STRINGS.saveDialogTitle,
+    defaultPath: path.join(app.getPath('downloads'), `sovereign-citations-${new Date().toISOString().slice(0, 10)}.${format.extension}`),
+    buttonLabel: RESEARCH_STRINGS.saveDialogButton,
+    filters: [{ name: format.filter, extensions: [format.extension] }],
+    properties: ['showOverwriteConfirmation', 'createDirectory']
+  };
+  const choice = state?.window && !state.window.isDestroyed()
+    ? await dialog.showSaveDialog(state.window, options)
+    : await dialog.showSaveDialog(options);
+  if (choice.canceled || !choice.filePath) return { ok: false, canceled: true };
+  try {
+    await fs.promises.writeFile(choice.filePath, text, 'utf8');
+  } catch {
+    return { ok: false, code: 'save-failed' };
+  }
+  return { ok: true };
 });
 
 handleTrusted('settings:choose-download-directory', {}, event => {
