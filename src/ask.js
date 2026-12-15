@@ -573,7 +573,7 @@ function renderRichText(container, text, sources = []) {
   }
 }
 
-function renderSources(container, sources = []) {
+function renderSources(container, sources = [], message = null) {
   if (!sources.length) {
     return;
   }
@@ -614,6 +614,8 @@ function renderSources(container, sources = []) {
     list.append(card);
   });
   details.append(list);
+  // A conversation that showed a crisis reply gets no "Add to project" (main refuses it too).
+  window.SovereignResearchUI?.renderSourceTools(details, sources, message, { allowAdd: !crisisConversation, chatId });
   container.append(details);
 }
 
@@ -825,7 +827,7 @@ function renderMessage(message) {
     body.append(attachmentNote);
   }
   renderAnswerTrust(body, message);
-  renderSources(body, message.sources || []);
+  renderSources(body, message.sources || [], message);
   renderMediaCards(body, message);
   if (message.sensitive && crisisConversation) {
     const guard = window.SovereignSensitiveGuard;

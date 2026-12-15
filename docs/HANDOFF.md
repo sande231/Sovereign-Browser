@@ -12315,3 +12315,158 @@ Report: ~/sov-plans/phase4/followup-report.md. Evidence: ~/sov-plans/phase4/week
 - Captions unchanged; each still matches its image (09 still shows "Off while Offline mode is on.", 06 still shows Search the web ticked).
 - README "Status and roadmap": "Fresh privacy audits of the current build" now reads "Fresh privacy audits (Online, Offline, sensitive chat, Kiwix, and image generation Online and Offline; November–December 2026, the latest on 2026-12-08) are done" (Sandeep's final wording), because the app has changed since the audits (no network changes). The audit files in `docs/audits/` run from 2026-11-19 to 2026-12-08.
 - No code, network, receipt, guard or safety-text change.
+
+### `feat/research-projects` PLAN, CHANGES (Agent B, recorded by Claude) and REVIEW, 2026-12-11/12. DONE (Sandeep, 2026-12-15)
+- **Request (Sandeep, 2026-12-11, overnight run):** inventory and plan research features (`~/sov-plans/research-features/plan.md`: projects, citation export, PDF highlights/notes, local full-text search, project export), then build the top 2 (research projects; citation export from the sources already shown), fully local, in its own worktree (`~/Sovereign-Browser-research`, off main `7d28ec8`), with all new user-facing text in one DRAFT file for gate E. Features 3–5 are planned only, not approved.
+- **CHANGES (Agent B):**
+  - Projects: a Projects button in the Ask AI header opens a panel to create, rename, delete (inline confirm) and remove items; "Add to project" under an answer adds its web and local-knowledge sources (uploaded files skipped). Stored in `userData/research-projects.json` (user-only permissions, atomic write as in `chat-store.js`, size limits, corrupt-file recovery, partial `.tmp` removed on a failed write). Only title, URL, site or book name, date and access date are stored: never the question, answer, snippets or file names. Deleting the last project removes the file.
+  - Citations: "Cite as" APA 7, BibTeX or RIS, from metadata the app already has; missing fields are left out, never guessed (no author or date → APA title-first with "(n.d.)"); local-knowledge sources cite the book and its offline-copy date, not the 127.0.0.1 address. BibTeX escaping and URL percent-encoding; RIS values forced onto one line. Copy uses the existing clipboard IPC; Save uses the native save dialog (the renderer cannot choose the path).
+  - IPC: 7 `research:*` channels through `handleTrusted`, Ask AI tabs only.
+  - Text: every new user-facing string in `src/research-strings.js`, headed "DRAFT: … awaiting Sandeep's gate E approval".
+  - Files: `src/main.js` +81, `src/styles.css` +111, `src/preload.js` +17, `src/ask.html` +5, `src/ask.js` +3/−2, `package.json`; new `src/citation-format.js`, `src/research-store.js`, `src/research-strings.js`, `src/research-ui.js`, `tests/citation-format.test.js`, `tests/research-store.test.js`, `tests/electron/research-projects.test.js`.
+- **Unchanged:** network behaviour (no new request of any kind; the lead checked every added line and new file), Offline allowlist, Privacy Receipt, sensitive-topic guard, safety text, dependencies.
+- **REVIEW (fresh Agent R, then Claude):** APPROVE WITH FIXES, 0 blockers (`~/sov-plans/research-features/review.md`). Fixed by Agent B after review: S2 (draft wording now accurate: "stored on this device only; opening a saved source loads the page, like any link"), S3 (positive control for the Electron no-network check: a test-only local server on 127.0.0.1 must appear in the net log), S4 (keyboard focus and half-typed names kept across re-renders), N1, N2, N4, N7, N9. Left for Sandeep: S1 (Add to project is offered in crisis conversations and when chat saving is off, without the saved-chats consent) and S5 (no "delete all projects"; Clear history doesn't remove them).
+- **Checks:** `npm run check` 0 (twice). Node tests pass; mutation runs 12 of 14 caught (2 survivors covered by a second layer). Electron, under the lock via `one_electron.sh` (2026-12-12 00:03:57–00:06:47, after the disk hold was lifted), logs and `summary.tsv` in `~/sov-plans/research-features/runs/`: research-projects 0 (net log 101 events; the test's own local control request seen, nothing else); fail-before variants all exit 1 as intended: fb-wiring (main's wiring: "Timed out waiting for Ask AI research controls"), fb-policy (no sender policy: "Missing expected rejection"), fb-network (injected request to 127.0.0.1:9 caught by the net log); regression suites all 0: ui-smoke, ipc-sender, offline-mode, chat-deletion, ask-layout, browser-features, local-knowledge.
+- **S1 and S5 (Sandeep's decisions, 2026-12-12; built by Agent B, checked by Claude):**
+  - S1: no "Add to project" in a conversation that showed the crisis reply. The page reads ask.js's existing `crisisConversation` flag (`renderSources` +2 lines; "Cite as" stays). Main enforces it from existing state: `research:add-sources` takes the chat id and refuses (`add-unavailable`) when `chatIsLocked(chatId)` or no chat id is sent. The sensitive-topic guard's logic and all safety/crisis text are unchanged (byte-identical to main).
+  - S5: "Delete all projects" in the Projects panel, mirroring Ask AI's Clear history for chats: a native confirm (Cancel is the default); Delete removes `research-projects.json` and any `.tmp`; new channel `research:delete-all`, Ask AI tab only. Clear history does not include projects (not decided; Agent B recommends keeping it that way, with an optional note in its dialog, which would need gate E).
+  - 7 new strings, all in `src/research-strings.js` (DRAFT, gate E).
+  - Checks: `npm run check` 0. Electron under the lock (08:46:47–08:50:05): research-projects 0; new fail-before variants fb-s1-ui, fb-s1-main, fb-s5-noconfirm all exit 1 as intended; ui-smoke, ipc-sender, chat-deletion, sensitive-guard (cases 1–22), ask-layout, local-knowledge all 0.
+- **Clear history note (Sandeep's decision and approval, 2026-12-12/13; built and checked by Claude):**
+  - Decision: Clear history does not delete research projects, and its dialog must say what it keeps.
+  - Text: `clearHistoryProjectsNote` in `src/research-strings.js`. That one string's wording is APPROVED (gate E). The rest of the file is still DRAFT.
+    - 1 project: "Your research project is kept. To delete it, open Projects and choose Delete all projects."
+    - N projects: "Your N research projects are kept. …"
+    - Unreadable file: "Your saved research projects are kept. …"
+  - `src/main.js`: `confirmChatDeletion` takes an optional `note`, shown as a second paragraph under the existing detail. Only `chats:clear` (Ask AI's Clear history) passes one, and only when a project file exists (`researchStore().status().hasData`). If the status check throws, the count-free wording is shown. The Settings "turn off chat saving" offer is unchanged.
+  - Test: `research-projects` step 11, with the dialog stubbed and Delete chosen.
+    - No project file: no note, and no project file is created.
+    - 1 project: note shown, and the project file is byte-identical afterwards.
+    - 2 projects: counted note, both kept.
+    - Unreadable file: count-free note, file kept.
+  - Checks: `npm run check` 0. Electron under the lock (2026-12-13 00:04:03–00:04:44), logs in `~/sov-plans/research-features/runs/clearnote/`:
+    - research-projects 0;
+    - fail-before copy (main.js without the change) 1, on "one project: note shown";
+    - chat-deletion 0; ui-smoke 0.
+  - No network, Offline allowlist, Privacy Receipt or sensitive-guard change.
+- **Codex review fixes (independent Codex review 2026-12-14, `~/sov-plans/research-features/codex-review.md`: REQUEST CHANGES; all 8 points confirmed by Claude and approved by Sandeep 2026-12-14; built and checked by Claude):**
+  1. S1 bypass with an invented chat ID: main now remembers the chats each Ask tab has named (`noteAskChat`, from `privacy:start-activity`, web search via `refuseLockedChat`, and `knowledgeGate`; at most 200 per tab, forgotten when the tab closes). `research:add-sources` also refuses a chat that this tab never used and that isn't saved (`askChatKnown`). *Known limitation, shared with the web search lock:* the page still says which of its own chats the sources came from; main does not track conversations.
+  2. Metadata-only boundary:
+     - `research:save-citations` now takes the format and the sources, and main formats the file itself with `citation-format.js`. Page text can no longer be written.
+     - `normalizeSource` drops any uploaded file (`evidenceMode: 'file'`, `origin: 'file'` or a non-empty `fileName`), even one with a web address.
+  3. APA: a local-knowledge entry never leads with its 127.0.0.1 address. A local source with neither a title nor a book name is not citable (left out of every format and of projects).
+  4. Unreadable file (e.g. no permission): `status()` reports it as unreadable instead of throwing, and the snapshot lists no projects. Projects then shows Delete all, with the existing count-free confirmation. `list()` and every write still throw, so nothing replaces the file unseen.
+  5. The Electron net log now runs to the end (new step 12), covering S1, Delete all and Clear history. Receipt checks stay after step 7, plus a new baseline around Delete all.
+  6. The caret and selection of the field being edited survive a re-render.
+  7. (observation) Clear history note: a partly unreadable file gets the count-free wording.
+  - No new or changed user-facing text, network behaviour, Offline allowlist, Privacy Receipt, guard logic or dependency.
+  - Tests:
+    - Node: file sources; uncitable local sources in every format; book-only and title-equals-address APA; store status/list/create/deleteAll on a mode-000 file.
+    - Electron: invented chat ID refused; file-marked source not added; crafted save requests refused before any dialog; caret kept; mode-000 file listed as unreadable, create refused, Delete all works; partly unreadable note.
+    - `tests/sensitive-gate.test.js`: its sandboxes now include `noteAskChat`.
+  - Checks: `npm run check` 0. Electron under the lock (2026-12-14 19:44:04–19:44:40, between round 2 jobs; logs in `~/sov-plans/research-features/scratch/electron-gap-codexfix-*`):
+    - research-projects 0;
+    - fail-before (a request added to Delete all) 1, caught by the net log;
+    - chat-deletion 0; ui-smoke 0.
+- **Codex review blockers 1–2, second fix (2026-12-15; approved by Sandeep 2026-12-15 with three conditions; built and checked by Claude).** This replaces fix 1's known limitation and completes fix 2.
+  - **Main's own record of sources** (`src/research-provenance.js`). Main records the citation fields of every source it returns to an Ask AI tab, per chat:
+    - recorded in `search:query`, `search:read-sources`, `knowledge:search` and `knowledge:read-sources`;
+    - at most 2,000 sources per tab, oldest dropped first;
+    - cleared when the tab closes.
+  - **`research:add-sources`** reads only the addresses the page names. It adds main's record of those sources for that chat; for a reopened saved chat, it uses that chat's sources in the saved-chats file. If any address is unknown (never returned, dropped from the record, or invented), the whole request is refused with `add-unavailable`, and nothing is added in part.
+  - **`research:save-citations`** takes either `{ projectId }` (the project's stored items) or `{ chatId }` plus addresses (the same lookup). Titles and other fields sent by the page never reach a project or a file.
+  - **Crisis check for projects, decided by main** (`researchChatBlocked`). A chat is refused if any of these holds:
+    - the existing lock is set (main's `sensitiveGate`, the page's crisis report, or a saved chat's flag or fixed reply);
+    - main's own classifier finds a crisis in any question text it is given for the chat (`privacy:start-activity`);
+    - main's own classifier finds a crisis in a saved chat's questions.
+
+    The page can report a crisis but cannot report "not crisis". A saved-chats file that can't be read also refuses. The web search lock itself is unchanged.
+  - No new user-facing text (the existing "can't be added" and "couldn't be saved" messages are used), no network change, no new dependency.
+  - **Tests:**
+    - Node: new `tests/research-provenance.test.js`, added to `npm run check`. It covers the record, the limit and its refusal, address-only requests, saved chats, and chat and tab isolation.
+    - Electron `research-projects`: a fixture SearXNG and Kiwix on 127.0.0.1 make main return the answer's sources. These searches run before the net log starts.
+      - New step 2b: checks (a) to (c), reported one by one, then asserted.
+      - Step 9 adds: (d) unknown and mixed addresses; main's own crisis check; (e) reopened saved chats (a normal one is added; crisis by question text, flag or fixed reply is refused).
+      - The answer's own Save button is also covered.
+    - `tests/sensitive-gate.test.js`: a no-op `noteServedSources` in its sandboxes.
+  - **Fail-before** (the pre-fix source files with the new test), all three FAIL:
+    - (a) the crisis chat's source was added;
+    - (b) the crafted title was stored;
+    - (c) the crafted title was written to the RIS file.
+  - **After the fix**, all exit 0, one at a time under the lock (2026-12-15 10:27:55–10:31:17): research-projects, ipc-sender, ui-smoke, chat-deletion, local-knowledge, sensitive-guard, offline-mode, ask-layout, browser-features, media-chat. `npm run check` 0.
+  - **Remaining limits:** corrected after Codex review 2; see the next entry.
+- **Codex review 2, findings 1–5 and long chat IDs (2026-12-15; approved by Sandeep 2026-12-15; built and checked by Claude).** Codex's second review (REQUEST CHANGES) found that the first provenance fix could still be got round. Sandeep approved fixes 1, 3 and 4 as proposed, fix 2 (including the storage change to saved chats), rejecting long chat IDs, the corrected limits text, and the finding 5 wording.
+  - **Finding 1: reading pages is bound to the search.** A search grant now keeps the chat it was for and main's own results (`rememberAllowedSearch`).
+    - `search:read-sources` from Ask AI is refused unless the request names the same chat ("Source reading requires an allowed search for this chat.", an internal error, not shown as new UI text).
+    - The pages are read from main's results for the requested addresses; the page's titles and snippets are not used.
+    - The sources are not recorded if the chat was locked while the pages were read.
+  - **Finding 2: saved chats carry main's own copy.** When `chats:save` saves a chat, main removes any `researchSources` the page sent and writes its own on each answer: the sources it served to that tab and chat, matched by address, title and the answer's retrieval time. Copies from the chat's earlier saved version are kept.
+    - None are written for a crisis conversation: main's checks, or the chat's own crisis questions, flag or fixed reply.
+    - A reopened saved chat's sources come only from this copy; the page's saved `sources` are never read.
+    - `chats:import-legacy` removes any `researchSources` the page sends, so an imported chat has none. Found while writing the Codex task, so it is part of this fix.
+    - Chats saved before this change have no copy, so their sources can't be added or saved (Sandeep: fine, the feature isn't released).
+  - **Finding 3:** a saved-chats file that exists but isn't a valid chat list, or has invalid entries, refuses research for every chat, as an unreadable file already did. No file is fine.
+  - **Finding 4: versions per address.** Main keeps up to 4 copies per chat and address, within the 2,000 per tab.
+    - The page sends each source's address, title and access date. Main picks its copy with that title and the nearest access date.
+    - A title main never returned for that address is refused.
+    - The same applies to saved copies.
+  - **Long chat IDs:** IDs over 100 characters are refused, not shortened, in Add, Save citations, the chat registry, the crisis list and the record.
+  - **Finding 5:** the unreadable-projects notice now reads "Saved projects couldn't be read. To start again, choose Delete all projects." (Sandeep's wording).
+  - No other new text, no network change, no new dependency.
+  - **Tests:**
+    - Node `tests/research-provenance.test.js`: long IDs, versions and their matching, the version and tab limits, title-only requests, saved copies only, and what `chats:save` writes.
+    - Electron `research-projects`, new group 8b, reported one by one, then asserted:
+      - f1a: the crisis chat's search read under another chat is refused, and its source can't be added there;
+      - f1b: a crafted title sent with a read is not stored; main's is;
+      - f2: chats saved through `chats.save` with saving on; added from a second Ask tab with main's fields; page-written sources (saved or imported) and a saved crisis chat are refused;
+      - f3: malformed, not-a-list, partly invalid and no-permission saved-chats files refuse; no file allows;
+      - f4: one address served with two titles; the older answer's Save and Add get the older title; a crafted title is refused;
+      - long ID: a 101-character ID starting with a served 100-character chat is refused.
+    - Pages are read from a fixture server on 127.0.0.1 (`pages.research.test` via `SOVEREIGN_TEST_DNS`), in setup before the net log starts.
+    - Step 9 (e): a normal saved chat written directly to the file is now refused.
+    - Step 10b: the notice wording.
+    - Step 6: waits for the "saved" status before reading the file. The file can exist before main has written it all; a fail-before run hit this once.
+    - `tests/sensitive-gate.test.js`: its sandboxes get the provenance module and a pass-through save helper; hand-built grants carry the chat and results; new G9-chat and G10-title.
+  - **Fail-before** (APFS copy with the `.before-review2-20261215` sources and the new test):
+    - all six 8b checks FAIL: f1a added `{"ok":true,"added":1}`; f1b the crafted title was accepted; f2 "main wrote its own copy ([])"; f3 malformed file `{"ok":true,"added":1}`; f4 the file had "F4 second title"; long ID `{"ok":true}`.
+    - Finding 5 alone (new code, old string): timed out waiting for the approved wording.
+    - The import fix alone (final code with `main.js` from just before it): f2 FAIL, "an imported chat keeps no page-written copy" (the forged entry was kept).
+  - **After the fix**, all exit 0, one at a time under the lock (2026-12-15 11:09:09–11:12:32): research-projects (all 8b checks PASS, 92 net-log events), ipc-sender, ui-smoke, chat-deletion, local-knowledge, sensitive-guard, offline-mode, ask-layout, browser-features, media-chat. `npm run check` 0, `git diff --check` clean.
+  - **Remaining limits:**
+    - Main can only check questions it is told about. The answer model runs in the page, so main sees a question only when the page reports it. An unmodified page reports every crisis question, either as a crisis or as its text, which main checks itself; it sends the text of ordinary questions too, but not of questions it has marked sensitive. A crafted page that never reports a question can't be checked. A page that reports the text can't mark it "not crisis", because main runs its own check.
+    - Saved copies: a chat saved before a crisis and not saved again keeps main's copy written at that save. Main's crisis checks still refuse it once main knows of the crisis. Chats saved before this change have no copy.
+    - "Copy citations" runs in the page and goes to the clipboard, so main can't check it. It writes no file.
+    - Each tab's record keeps 2,000 copies, at most 4 per chat and address, oldest dropped first. A source that dropped out can't be added or saved from its answer unless the chat was saved with main's copy, which is then used. A refused request uses the existing message ("Sources from this conversation can't be added to a project." or "Citations couldn't be saved."), and nothing is added in part.
+    - Each tab remembers its latest 200 chats for research.
+    - Reloading the tab keeps its record (it is cleared when the tab closes). Main's research crisis list lasts until the app quits.
+    - Sources added to a project before a later crisis in the same chat stay in the project (Sandeep, S1, 2026-12-15).
+    - Local knowledge addresses are stored with the Kiwix port (for example `http://127.0.0.1:8080/...`); citations don't show them.
+    - The Privacy Receipt's `query` field holds a question's text when the page reports it as not a crisis, even if main finds it is one. Kept: the Receipt must never under-report what was sent (Sandeep, 2026-12-15).
+    - Chromium's net log does not see Node http in the main process (unchanged).
+- **Review 3: one blocker and three test gaps (2026-12-15; approved by Sandeep 2026-12-15; built and checked by Claude).** The third review, by an independent Claude Code session (`codex-review-3.md`, REQUEST CHANGES; Codex refused the round-3 task twice), confirmed the review 2 fixes but found one remaining path. Sandeep approved fixing all four points.
+  - **Blocker: image previews from a reopened saved chat.** That permission is built from the image results the page saved (`privacy:start-activity`, `purpose: 'saved-chat-media'`). It now allows image previews only (`rememberAllowedSearch(…, readable = false)`): `search:read-sources` refuses it, so nothing is read or recorded. Web and media searches are unchanged.
+  - **Long chat IDs:** `refuseLockedChat` passes the full ID to `noteAskChat`, so a 101-character ID no longer adds its 100-character prefix to the tab's chats. The web search lock still uses the shortened ID, as before.
+  - **Tests:**
+    - Electron `research-projects`:
+      - r3-1: a saved chat's image-preview permission can't read pages, and its title can't be added or saved;
+      - r3-4: a chat saved through `chats.save` with main's copy is accepted from a second tab, then refused once only its saved question is changed to a crisis question.
+    - `tests/sensitive-gate.test.js`:
+      - the hand-built grants are now full, so each case is refused for its own reason;
+      - new G9-media (image-preview grant), G10-noted, G10-lock (chat locked while its pages are read: nothing recorded), and G11-long / G11-exact (registry).
+  - **Fail-before:**
+    - pre-round `main.js`: gate test stops at G9-media; Electron r3-1 FAIL `add: {"ok":true,"added":1}` (the read returned "MARKER-MEDIA-TITLE PRIVATE QUESTION").
+    - Rule removed from the current code:
+      - registry fix: G11-long;
+      - lock re-check: G10-lock;
+      - saved-question crisis check: Electron r3-4 FAIL `{"ok":true,"added":0}`.
+  - **After the fix**, all exit 0, one at a time under the lock (2026-12-15 11:36:46–11:40:11): research-projects (all 8 checks in 8b PASS, 92 net-log events), ipc-sender, ui-smoke, chat-deletion, local-knowledge, sensitive-guard, offline-mode, ask-layout, browser-features, media-chat. `npm run check` 0, `git diff --check` clean.
+  - No new text, no network change, no new dependency. The remaining limits in the review 2 entry are unchanged.
+- **Review 3 re-check, gate E and DONE (Sandeep, 2026-12-15; recorded by Claude).**
+  - Rounds 1–2 reviewed by Codex; round 3 and its re-check reviewed by an independent Claude Code session (fresh chat, no build context), verdict APPROVE. (Report file: `codex-review-3.md`.)
+  - Sandeep's manual test in the app: web search with sources; Copy and Save citations (the APA 7 file looks correct); create a project, add, reopen a saved chat in a new tab and add again; delete. The Privacy Receipt shows entries only for Sandeep's questions, none for project or citation actions.
+  - **Gate E: APPROVED** for every string in `src/research-strings.js` as written, including the `unreadableProjects` wording. The DRAFT header is removed. `npm run check` 0.
+  - **DONE: approved** by Sandeep, 2026-12-15.
+  - **Future polish (not built, no code change now):**
+    - APA titles keep site suffixes such as "| IBM", and the site name falls back to the domain.
+    - When no project exists, the Project menu should offer "New project…" inline (or open the Projects panel). In Sandeep's test it wasn't clear where to create one.
+- **Not staged, not committed.**

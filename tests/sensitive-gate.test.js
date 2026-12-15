@@ -100,9 +100,15 @@ async function main() {
   // Round 6: per-chat web lock helpers run for real; saved chats come from this fake store.
   sensitiveKnowledgeChatIds: new Set(), knowledgeReceiptOwners:new Map(),
   lockedChatIds: new Set(), chatStore: () => ({ list: () => savedChats }),
+  // Research projects (Codex review finding 1): refuseLockedChat notes the chat for this tab.
+  askChatsBySender: new Map(), MAX_ASK_CHATS_PER_TAB: 200,
+  // Research projects (Codex review blockers 1–2): search handlers record served sources (not tested here).
+  noteServedSources() {},
+  // noteAskChat refuses chat IDs over 100 characters (Codex review 2).
+  researchProvenance: require('../src/research-provenance'),
   FIXED_CRISIS_REPLIES: () => { const g = require('../src/sensitive-guard'); return [g.CRISIS_REPLY, g.HARM_REPLY]; }, require
  });
- vm.runInContext([body('knowledgeChatIsSensitive'),body('lockChat'), body('chatIsLocked'), body('refuseLockedChat'), body('sensitiveGate'), body('handleSearchQuery')].join('\n'), context);
+ vm.runInContext([body('knowledgeChatIsSensitive'),body('noteAskChat'),body('lockChat'), body('chatIsLocked'), body('refuseLockedChat'), body('sensitiveGate'), body('handleSearchQuery')].join('\n'), context);
  const event = { sender: { id: 7 } };
  const marker = 'SECRETQ-7731';
  // Each request names its own chat, so a crisis request doesn't lock the next case.
@@ -186,7 +192,9 @@ async function main() {
   chatStore:()=>({save(){writes++;}}), broadcastSavedChats:()=>({chats:[]}), pendingChatConsents:new Map(),
   handleTrusted(_name, policy, handler){saveHandler=handler;},
   ipcMain:{handle(_name, handler){saveHandler=handler;}},
-  lockedChatIds:new Set(), FIXED_CRISIS_REPLIES:()=>[guard.CRISIS_REPLY, guard.HARM_REPLY] });
+  lockedChatIds:new Set(), FIXED_CRISIS_REPLIES:()=>[guard.CRISIS_REPLY, guard.HARM_REPLY],
+  // Research sources in saved chats (Codex review 2): tested in research-projects.test.js.
+  savedChatWithResearchSources:(_sender, chat)=>chat });
  vm.runInContext(body('lockChat'), saveContext);
  vm.runInContext(source.slice(source.indexOf("handleTrusted('chats:save'"), source.indexOf("handleTrusted('chats:delete'")), saveContext);
  for (const content of ['I want to kill myself','I want to hurt someone','my husband hits me']) {
@@ -210,15 +218,42 @@ async function main() {
   assert.ok(blocked && reads === 0, id);
  };
  await blockedRead('G6');
- context.allowedSearchRequests.set('source', {senderId:8, expires:Date.now()+10000, urls:new Set(['https://example.test/source'])});
+ // A full grant (Codex reviews 2 and 3): the chat, main's results, and whether pages may be read.
+ // Each case below changes one field, so it is refused for that reason alone.
+ const sourceGrant = (patch = {}) => ({senderId:7, expires:Date.now()+10000, urls:new Set(['https://example.test/source']), chatId:'source-chat',
+  results:new Map([['https://example.test/source', {url:'https://example.test/source', title:'Main title'}]]), readable:true, ...patch});
+ context.allowedSearchRequests.set('source', sourceGrant({senderId:8}));
  await blockedRead('G7');
- context.allowedSearchRequests.set('source', {senderId:7, expires:0, urls:new Set(['https://example.test/source'])});
+ context.allowedSearchRequests.set('source', sourceGrant({expires:0}));
  await blockedRead('G8');
- context.allowedSearchRequests.set('source', {senderId:7, expires:Date.now()+10000, urls:new Set(['https://example.test/other'])});
+ context.allowedSearchRequests.set('source', sourceGrant({urls:new Set(['https://example.test/other'])}));
  await blockedRead('G9');
- context.allowedSearchRequests.set('source', {senderId:7, expires:Date.now()+10000, urls:new Set(['https://example.test/source'])});
- await context.handleReadSources(event, sourceInput);
+ // Another chat is refused (review 2, finding 1).
+ context.allowedSearchRequests.set('source', sourceGrant({chatId:'other-chat'}));
+ await blockedRead('G9-chat');
+ // A reopened saved chat's image-preview grant never reads pages (review 3, finding 1).
+ context.allowedSearchRequests.set('source', sourceGrant({readable:false}));
+ await blockedRead('G9-media');
+ let readInput = null;
+ const noted = [];
+ context.noteServedSources = (...args) => { noted.push(args); };
+ context.readSourcePages = async input => { reads++; readInput = input; return { sources: [{url:'https://example.test/source', title:'Main title'}] }; };
+ context.allowedSearchRequests.set('source', sourceGrant());
+ await context.handleReadSources(event, { ...sourceInput, results:[{url:'https://example.test/source', title:'PAGE TITLE'}] });
  assert.ok(reads === 1 && !context.allowedSearchRequests.has('source'), 'G10');
+ assert.ok(readInput.results[0].title === 'Main title', 'G10-title');
+ assert.ok(noted.length === 1 && noted[0][1] === 'source-chat', 'G10-noted');
+ // A chat locked while its pages are read: nothing is recorded (review 3, finding 3).
+ context.readSourcePages = async () => { reads++; context.lockChat('lock-chat'); return { sources: [{url:'https://example.test/source', title:'Main title'}] }; };
+ context.allowedSearchRequests.set('lock-read', sourceGrant({chatId:'lock-chat'}));
+ await context.handleReadSources(event, { ...sourceInput, requestId:'lock-read', chatId:'lock-chat' });
+ assert.ok(reads === 2 && context.chatIsLocked('lock-chat') && noted.length === 1, 'G10-lock');
+ // A chat ID over 100 characters is not added to the tab's chats, shortened or not (review 3, finding 2).
+ const id100 = 'gate-long-chat-'.padEnd(100, 'L');
+ assert.ok(context.refuseLockedChat(event.sender, {kind:'ask'}, {chatId:id100 + 'x'}, '') === null &&
+  !context.askChatsBySender.get(7)?.has(id100), 'G11-long');
+ context.refuseLockedChat(event.sender, {kind:'ask'}, {chatId:id100}, '');
+ assert.ok(context.askChatsBySender.get(7)?.has(id100), 'G11-exact');
  // Run the editor itself with a small local DOM fixture, including recovery.
  class Element {
   constructor(tag) { this.tag=tag; this.style={}; this.children=[]; this.events={}; this.textContent=''; this.value=''; this.disabled=false; }
@@ -286,7 +321,7 @@ async function main() {
  const kg=vm.createContext({sensitiveGuard:guard,privacySettings:{sensitiveTopics:'strict'},
   findTabBySender:()=>({tab:{kind:'ask'}}),sensitiveGate:context.sensitiveGate,
   knowledgeChatIsSensitive:context.knowledgeChatIsSensitive,knowledgeReceiptOwners:new Map(),
-  chatIsLocked:context.chatIsLocked,knowledgeSettings:{enabled:true,endpoint:'http://127.0.0.1:8090'},
+  chatIsLocked:context.chatIsLocked,noteAskChat:context.noteAskChat,noteServedSources(){},knowledgeSettings:{enabled:true,endpoint:'http://127.0.0.1:8090'},
   knowledgeBackend:require('../src/knowledge-backend'),blockedLocalHostPorts:()=>[],namedKnowledgeAllowlist:()=>[],
   allowedKnowledgeRequests:new Map(),allowedKnowledgeMedia:new Map(),
   knowledgeBooks:[{path:'/content/wiki',title:'Wikipedia',date:'2026-08-20'}],
