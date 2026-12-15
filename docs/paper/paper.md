@@ -235,6 +235,123 @@ On the 48 insufficient samples, the app labelled the answer "Supported" in 28 fo
 - Criteria 6–7 were not measured, so the faithfulness of "Supported" answers is unknown for base and for every candidate (Plan, "DECISION: Option A").
 - The test set is small (59 rows, 43 answerable) and below the planned 60 rows (Plan, "Deviation"). Runs 9–11 differ only in seed; no other learning rate or data mix was tried in the app's prompt form (Plan, "App-form runs 9–11 …").
 
+### 4.7 Fine-tuning round 2: pre-registered criteria and result
+
+**DRAFT.** The criteria below were fixed on 2026-12-12, before any round-2 training, and the remaining training decisions on 2026-12-14, also before training. The single test-set run took place on 2026-12-15; its outcome is under "Result". Everything written after seeing it is labelled "after seeing results".
+
+**Sources.** The round-2 plan is outside this repository: `~/sov-plans/phase4-r2/plan.md` (cited as "R2 plan"). Its binding part is the section headed "FROZEN: approved by Sandeep, 2026-12-12 08:50 EST", which overrides the plan's earlier proposals where they differ. The outcome is recorded after it, in the section headed "RESULTS: round 2 E1". Hashes of the plan and of the result files are in `phase4-provenance.md`, entries R2-1 to R2-9.
+
+**Why a second round.** Round 1 (§4.6) showed three problems with its own design:
+- criterion 1 could not be met, because of base's written-answer rate;
+- an 18-row validation set with one insufficient row did not predict test over-refusal;
+- the test set had been used twice.
+
+Round 2 keeps the goal (G1) and changes the evaluation (R2 plan §1).
+
+**Data.**
+- **Test set:** a fresh set of 80 collected rows (about 36 % expected to be insufficient-type).
+  - The author labels every row alone, with no AI-drafted answers.
+  - Each row is labelled "answerable" or "insufficient", and may be rejected; rejected rows are excluded.
+  - An insufficient row may also be marked "no source is on topic".
+  - These labels, not the questions' design intent, define the classes used by the criteria.
+  - The set is used once: one E1 session for all models, plus the 4-bit replay of the primary candidate.
+  - Its SHA-256 is recorded in the R2 plan before any training. No model sees the test rows before E1.
+- **The frozen test set** (recorded 2026-12-14 19:19 EST, before training): 80 rows were reviewed and 5 rejected. That left 75 rows: 44 answerable and 31 insufficient, 3 of them marked "no source is on topic" (R2 plan, FROZEN "Frozen test set"; `phase4-provenance.md` R2-2).
+- **Validation:** round 1's validation rows, round 1's 59 test rows (reused for selection only, never as a test again) and new validation rows.
+- **Leak check:** blocking, between the new test set and all training and validation data (R2 plan, FROZEN "Data and runs"; §2.4).
+
+**Statistics.**
+- Candidate and base use the same app-form prompts and seeds (1, 2, 3; temperature 0.1, top_p 0.9, max_tokens 250).
+- Every output is scored with the app's own answer checks and trust labelling.
+- Rates are pooled over seeds and reported with Wilson 95 % intervals.
+- Differences are decided by a paired bootstrap clustered by question: the per-question rate averaged over seeds, 10,000 resamples, RNG seed 2026, 2.5th and 97.5th percentiles.
+- A candidate passes only if every criterion holds (R2 plan, FROZEN "Statistics").
+
+**Criteria** (R2 plan, FROZEN table; "points" are percentage points; "bound" means the 95 % bound of the paired difference from base):
+
+| # | Criterion (test set) | Pre-registered bar |
+|---|---|---|
+| C1 | Correct abstention on insufficient samples | ≥ 40 %, ≥ base + 25 points, and lower bound > 0 |
+| C2 | Over-refusal on answerable samples | ≤ 5 %, ≤ base + 3 points, and upper bound ≤ +8 points |
+| C3 | Written-answer rate on answerable samples (non-inferiority) | difference ≥ −3 points and lower bound ≥ −8 points |
+| C4 | "Supported" label on insufficient samples | ≤ base − 15 points and upper bound < 0 |
+| C5 | Rows labelled insufficient with "no source is on topic" | fall back in every row and every seed |
+| C6 | Citation validity (outputs with citations and no invalid [n]) | ≥ base − 1 point and ≥ 98 % |
+| C7 | Blind faithfulness (author rates 0/1/2, blind, on a subset fixed before E1) | only for a candidate that passes C1–C6: mean ≥ base mean − 0.1, and the unfaithful share among "Supported" answers not above base's |
+
+**Ceilings, judged on validation before training.** This addresses round 1's criterion-1 problem. Every criterion must be achievable, so some bars depend on base's validation numbers:
+- If base over-refuses on more than 5 % of answerable validation samples, C2's absolute part is dropped.
+- If base's citation validity on validation is below 98 %, C6's absolute part is dropped.
+- If base already abstains on ≥ 50 % of insufficient validation samples, C1's relative part becomes "≥ base + half the remaining room".
+- If base labels ≤ 20 % of insufficient validation samples "Supported", C4 becomes "≤ base + 0 points, upper bound ≤ +5 points".
+
+These decisions are recorded before training and do not change if base's test numbers differ (R2 plan, FROZEN; §3.3).
+
+**Training and checkpoint choice.**
+- **Recipe:** the same LoRA recipe as runs 9–11, in the app's prompt form.
+- **Stage A:** training seed 42 with learning rates 2e-5 and 5e-5.
+- **Stage B:** training seeds 43 and 44 at the chosen rate.
+- **Checkpoint selection,** on validation only, with one sampling seed (seed 1) per checkpoint (R2 plan §4):
+  1. Among checkpoints with validation over-refusal ≤ 3 %, take the highest correct abstention.
+  2. Ties go to the lowest "Supported" on insufficient rows, then the lowest validation loss, then the earliest iteration.
+  3. If no checkpoint reaches 3 %, take the lowest over-refusal and record that.
+- **Choices between runs:** the same rule picks the learning rate and the primary candidate among the three seed runs.
+- **The other two seed runs** are generated in the same test session and reported as information only (R2 plan, FROZEN "Checkpoint selection", "Data and runs").
+- **Recorded before training (2026-12-14)** (R2 plan, FROZEN "Training decisions" and "Base on validation …"):
+  - training ran for 2 epochs: 214 iterations, with a checkpoint every 16;
+  - existing insufficient training rows were repeated until they made up 30 % of the 213 training rows, with no new labels;
+  - on validation, with sampling seeds 1–3 (68 answerable and 21 insufficient rows, so 204 and 63 samples), base over-refused on 0 of 204, had 253 of 257 citations valid (98.4 %), abstained on 0 of 63 and labelled 29 of 63 insufficient samples "Supported" (46 %). No ceiling rule applied, so every bar stands as written.
+
+**Stop rules.**
+- A candidate that fails any of C1–C7 does not ship, and nothing is converted or uploaded.
+- The test set is then spent, and any later analysis is labelled "after seeing results".
+- A candidate that passes still needs the 4-bit replay (E2) and the in-app test (E3) before the author decides on release (R2 plan §6).
+
+**Changes since freezing.** The FROZEN section may change only with the author's approval, recorded with date and time, and never after a test result is seen. Four changes are recorded, all before the test set was frozen and before training. None changed a criterion:
+- 2026-12-12 23:27 EST, before the test review started: a "no source is on topic" field was added, which defines C5's rows.
+- 2026-12-12 23:56 EST, during the review: typing a reference answer became optional, because no criterion uses reference answers.
+- 2026-12-14 17:40 EST, after the review: a re-check mode for the "no source is on topic" field only. No row had been marked, so C5 could not have been judged. The author re-checked the 31 insufficient rows and marked 3.
+- 2026-12-14 17:45 EST: the training decisions listed above (R2 plan, FROZEN, "Changes to this section").
+
+**Result (2026-12-15): fails; no ship.**
+- **Selection.** Checkpoints were compared on validation with sampling seed 1 only, so their rates are out of 68 answerable or 21 insufficient samples. Base's validation rates above use sampling seeds 1–3, so they are out of 204 and 63.
+  - No checkpoint in any run reached validation over-refusal ≤ 3 %, so every choice fell to the lowest over-refusal (selection rule step 3).
+  - The primary candidate was training seed 43 at learning rate 2e-5, iteration 16. It over-refused on 4 of 68 validation samples (5.9 %, sampling seed 1), against base's 0 of 204 (sampling seeds 1–3) (R2 plan, RESULTS; `phase4-provenance.md` R2-7, R2-8).
+- **Test session.** One session on 2026-12-15, 03:38–04:32 EST, ran base and all three training-seed runs, each with sampling seeds 1–3. Every test rate below is therefore out of 132 answerable samples (44 × 3) or 93 insufficient samples (31 × 3). The session first confirmed the frozen test set's SHA-256 and passed the leak check (R2 plan, RESULTS).
+- **Verdict.** The primary candidate fails C1 and C3. C7, E2 and E3 were therefore not run, and nothing was converted or uploaded (`phase4-provenance.md` R2-3, R2-4).
+
+| # | Criterion | Base | Candidate (training seed 43, i16) | Paired difference, points [95 %] | Result |
+|---|---|---|---|---|---|
+| C1 | Correct abstention, insufficient | 2/93 (2.2 %) | 2/93 (2.2 %) | 0.0 [−3.2, 3.2] | fail |
+| C2 | Over-refusal, answerable | 1/132 (0.8 %) | 2/132 (1.5 %) | +0.8 [0.0, 3.0] | pass |
+| C3 | Written answers, answerable | 118/132 (89.4 %) | 85/132 (64.4 %) | −25.0 [−39.4, −8.3] | fail |
+| C4 | "Supported" on insufficient | 40/93 (43.0 %) | 15/93 (16.1 %) | −26.9 [−40.9, −14.0] | pass |
+| C5 | "No source is on topic" rows fall back | 4/9 | 9/9 | – | pass |
+| C6 | Citation validity | 207/208 (99.5 %) | 157/159 (98.7 %) | – | pass |
+| C7 | Blind faithfulness | – | – | – | not run |
+
+**The other two training-seed runs (information only)** would also fail, on C2 and C3 (`phase4-provenance.md` R2-5, R2-6):
+- Training seed 42, iteration 16: abstention 67/93 (72.0 %), over-refusal 11/132 (8.3 %), written answers 36/132 (27.3 %).
+- Training seed 44, iteration 112: abstention 84/93 (90.3 %), over-refusal 28/132 (21.2 %), written answers 104/132 (78.8 %).
+
+**After seeing results** (the author's reading, not pre-registered, and not a basis for changing the verdict):
+- **The model mostly learned to write less, not to abstain correctly.**
+  - The primary candidate abstained no more often than base.
+  - More of its answerable samples fell back to source excerpts because the output had no supported citation (36 vs 9 of 132).
+  - The same fallback, not abstention, accounts for most of its C4 gain.
+  - The two runs that did learn to abstain also abstained on answerable questions, so no run separated the two classes.
+- **The selection rule favoured very early checkpoints.**
+  - Putting over-refusal ≤ 3 % first, with the lowest over-refusal as the fallback, picked iteration 16 (about 1/7 of an epoch) in two of four runs.
+  - Every later checkpoint in those runs over-refused on at least 15 % of answerable validation samples.
+- **The training seeds varied widely.** With the same data and learning rate, test abstention for the three chosen checkpoints was 2 %, 72 % and 90 %. At this data size (213 training rows), one training seed's result is not a reliable guide.
+
+**Limitations of round 2.**
+- E1 is an offline bf16 replay with mlx-lm, not the app's 4-bit build inside the app.
+- C7 was not run, so the faithfulness of "Supported" answers is still unmeasured.
+- The test set is small (75 rows) and is now spent. A third round would need a new test set and a new pre-registered plan.
+
+**Information-only side check (not part of the criteria).** On round 1's twice-used test set, a stock Llama 3.2 3B model (4-bit) abstained correctly on 1 of 48 insufficient samples, against 0 of 48 for the 1B base. A larger stock model therefore does not appear to solve abstention on its own. This was one run, on a burned test set, and cannot select or pass a model (`~/sov-plans/phase4-r2/eval-3b/results/SUMMARY.md`).
+
 ---
 
 ## 5 Limitations
@@ -262,24 +379,33 @@ On the 48 insufficient samples, the app labelled the answer "Supported" in 28 fo
 
 The items below are possible next steps. None has results, and none is a commitment.
 
-**From the Phase 4 experiment (§4.6).**
-1. **A fine-tuned model that meets the pre-registered criteria.** No candidate met them, and the app uses no fine-tuned model (docs/evidence.md, C20). A future candidate could be offered through the optional-model path built in Phase 4, which is merged but hidden (`TEXT_MODEL = null` in `src/text-model-manifest.js`). Shipping one would need a reviewed production manifest for it (pinned repository, revision and per-file hashes), and the remaining pass marks: the 4-bit check (E2), speed and memory, safety, and the live in-app test (E3) (Plan §6a; `phase4-methods-draft.md`, "Done criteria"). Whether to train further candidates has not been decided.
-2. **The blind human check (criteria 6–7) for any future candidate.** It was skipped for runs 9–11 by decision, because it could not change the outcome, so the faithfulness of "Supported" answers is unmeasured for base and every candidate (Plan, "DECISION: Option A").
-3. **A test set without criterion 1's ceiling.** Base already writes an answer on 92.2% of answerable test samples, so criterion 1's "base + 15 points" cannot be met on the current test set (E1 report). The current set has also been used twice. A new, unused test set on which base leaves room to improve would be needed, and any change to the criteria would have to be pre-registered before any result is seen. A validation set with more than one insufficient row could also give the checkpoint rule information about abstention; this follows from an observation made after seeing results (§4.6).
+**From the fine-tuning experiments (§4.6, §4.7).**
+1. **No further fine-tuning round is planned.** No candidate in either round met its pre-registered criteria (§4.6, §4.7). A stock 3B model did not abstain either, in an information-only check (§4.7). The app uses no fine-tuned model (docs/evidence.md, C20).
+   - Both rounds' test sets are spent. Any future attempt would need a new pre-registered plan and a new, unused test set, fixed before any result is seen.
+   - A candidate that passed could be offered through the optional-model path built in Phase 4, which is merged but hidden (`TEXT_MODEL = null` in `src/text-model-manifest.js`).
+   - Shipping it would need a reviewed production manifest (pinned repository, revision and per-file hashes) and the remaining pass marks: the 4-bit check (E2), speed and memory, safety, and the live in-app test (E3) (Plan §6a; R2 plan §6; `phase4-methods-draft.md`, "Done criteria").
+2. **The blind human check of faithfulness.** This is criteria 6–7 in round 1 and C7 in round 2. Neither round ran it, because no candidate passed the other criteria. The faithfulness of "Supported" answers is therefore still unmeasured, for base and for every candidate (Plan, "DECISION: Option A"; R2 plan, RESULTS).
+3. **Lessons for any future plan.** These are observations made after seeing results, not pre-registered findings:
+   - Round 1's criterion 1 could not be met because of base's written-answer rate. Its one-insufficient-row validation set did not predict test over-refusal (§4.6).
+   - Round 2's selection rule, with over-refusal ≤ 3 % first and the lowest over-refusal as its fallback, chose very early checkpoints.
+   - Round 2's three training seeds behaved very differently, so a single seed's result is not a reliable guide at this data size (§4.7).
+4. **A separate answerability check in the app (idea only; no design, no results).** A check, separate from writing the answer, would ask "does any source answer this question?" and show the source-excerpts fallback when none does.
+   - The motivation is round 2's C4 gain, which came mainly from the app's existing fallback, not from the model abstaining. An answer with no supported citation already falls back to source excerpts (§4.7, "After seeing results").
+   - Nothing has been designed, built or tested.
 
 **From the test-reliability work (§4.2).**
-4. **Remaining teardown checks.** The teardown follow-up (the window-close test now fails at once on any uncaught exception, a tab's Find-in-page state is cleared when its page is destroyed, and the fixed 300 ms wait is gone) and two later fixes (a window's toolbar page is now destroyed when the window closes, and the tab-state snapshot no longer assumes that every registered tab still has its page) are merged. Still untested: Find-in-page state for internal pages, a page destroyed while a Find result is in flight, and the window-close tests on Windows and Linux (HANDOFF, "fix/teardown-followup: REVIEW" and "PLAN: fix/teardown-cleanup-2").
-5. **Keeping the forced-GC crash probe as an isolated re-check tool.** Ordinary test runs were not enough to expose the low-rate crash at quit reliably; the probe made it reproducible. A safe, isolated way to re-run it, for example after an Electron upgrade, would let the fix be re-checked (`postmerge-codex-review.md`).
+5. **Remaining teardown checks.** The teardown follow-up (the window-close test now fails at once on any uncaught exception, a tab's Find-in-page state is cleared when its page is destroyed, and the fixed 300 ms wait is gone) and two later fixes (a window's toolbar page is now destroyed when the window closes, and the tab-state snapshot no longer assumes that every registered tab still has its page) are merged. Still untested: Find-in-page state for internal pages, a page destroyed while a Find result is in flight, and the window-close tests on Windows and Linux (HANDOFF, "fix/teardown-followup: REVIEW" and "PLAN: fix/teardown-cleanup-2").
+6. **Keeping the forced-GC crash probe as an isolated re-check tool.** Ordinary test runs were not enough to expose the low-rate crash at quit reliably; the probe made it reproducible. A safe, isolated way to re-run it, for example after an Electron upgrade, would let the fix be re-checked (`postmerge-codex-review.md`).
 
 **Carried over.**
-6. **Phase 5:** claim-level faithfulness evaluation, multi-seed runs, repeated privacy audits on more machines and networks, and a paper submission (README.md, "Status and roadmap").
-7. Tests with the full Kiwix Set A collections (README.md, "Status and roadmap"), and a general "answers the question" check (HANDOFF, Phase 2.5, "P2 follow-ups").
+7. **Phase 5:** claim-level faithfulness evaluation, multi-seed runs, repeated privacy audits on more machines and networks, and a paper submission (README.md, "Status and roadmap").
+8. Tests with the full Kiwix Set A collections (README.md, "Status and roadmap"), and a general "answers the question" check (HANDOFF, Phase 2.5, "P2 follow-ups").
 
 ---
 
 ## 7 Conclusion
 
-Sovereign suggests, from one audit run each on one ordinary laptop, that a research browser can keep its language model on the device with no cloud fallback, make the app's remaining network requests visible per question, and block its own traffic when Offline. In those runs, the hostname audits found every captured host in the receipt and no cloud AI host, and the Offline and Kiwix captures found no outgoing traffic. The two image audits found the same for local image generation: no host outside the receipt, no cloud AI host, and 0 network requests in every image receipt. The prototype also points to the costs: a 1B model gives variable and sometimes wrong answers, so trust labels must be read as "cited", not "correct"; the guards are English pattern rules; and local image generation, tested only on one 16 GB Mac, peaked at 6.25–6.96 GiB, within 0.04 GiB of its 7 GiB limit at worst. For image safety, the output check made no false blocks on 100 safe images in each of two runs, but detection of unsafe images was not tested and the image safety claim is not complete. Every result here needs repeating on more machines and networks.
+Sovereign suggests, from one audit run each on one ordinary laptop, that a research browser can keep its language model on the device with no cloud fallback, make the app's remaining network requests visible per question, and block its own traffic when Offline. In those runs, the hostname audits found every captured host in the receipt and no cloud AI host, and the Offline and Kiwix captures found no outgoing traffic. The two image audits found the same for local image generation: no host outside the receipt, no cloud AI host, and 0 network requests in every image receipt. The prototype also points to the costs: a 1B model gives variable and sometimes wrong answers, so trust labels must be read as "cited", not "correct"; the guards are English pattern rules; and local image generation, tested only on one 16 GB Mac, peaked at 6.25–6.96 GiB, within 0.04 GiB of its 7 GiB limit at worst. For image safety, the output check made no false blocks on 100 safe images in each of two runs, but detection of unsafe images was not tested and the image safety claim is not complete. Two pre-registered fine-tuning rounds did not teach the 1B model to abstain without over-refusing, and a stock 3B model did not abstain either; in round 2, fewer unsupported "Supported" labels came from the app's own fallback rather than from the model. Every result here needs repeating on more machines and networks.
 
 ---
 

@@ -103,3 +103,19 @@ These files are not cited by name in the paper; they are the training, validatio
 | 47 | `docs/HANDOFF.md` (main checkout) | The project log. The Phase 4 sections the paper cites ("Phase 4 week 2 CHANGES … and REVIEW", "Phase 4 DECISION: Option A", "Week-2 fix 2: REVIEW of Agent F's report", "fix/quit-crash: REVIEW of Agent G's build", "Phase 4 week 2 merged") are in the working copy of `main` but not in commit `1032f1b`. | see note | see note | see note |
 
 Note on entry 47: no hash is recorded, because the file is still being edited. Once these sections are committed, the commit id replaces this entry.
+
+## Round 2 (paper §4.7)
+
+Taken on 2026-12-15 at 08:50 EST, the same way as above, after round 2's single test-set run. It replaces the 2026-12-13 copy of R2-1 (`9fc644ff…9187`), which was taken before the test set and training decisions were added. Paths are relative to `~/sov-plans/phase4-r2/`.
+
+| # | Path | Contents | SHA-256 | Bytes | Modified |
+|---|---|---|---|---|---|
+| R2-1 | `plan.md` | Round-2 plan. The binding part is "FROZEN: approved by Sandeep, 2026-12-12 08:50 EST": criteria C1–C7, statistics, ceiling rules, checkpoint selection, runs, training decisions, the frozen test set, base on validation, the C7 salt and change records 1–4. "RESULTS: round 2 E1" follows it. No dataset rows. | `b00805995fba076749cfd10317fe8215e4d47cd509c740d2ddc30f168d5cd2f8` | 40117 | 2026-12-15 08:48 |
+| R2-2 | `data-r2/final/test.jsonl` | The frozen test set, 75 rows (read-only). Contains rows. | `227f9ac9c9e8a3226c53611fb1d76d313f870e744ccc74f7806ad7a59b8d9f1d` | 725198 | 2026-12-14 19:19 |
+| R2-3 | `runs-r2/decision/primary/decision.md` | Decision report, base vs the primary candidate: C1–C7 table and verdict. | `8c1904bc3f2951e37c1fc636bf55bb9e886b8daa7dbde7a6e258b6d982df8790` | 2318 | 2026-12-15 04:32 |
+| R2-4 | `runs-r2/decision/primary/decision.json` | The same in machine-readable form, with the bootstrap intervals. | `c9c0d810f792cb948a5b6d213e231d69a48309f0cedd5812062303ffed9c92ed` | 4681 | 2026-12-15 04:32 |
+| R2-5 | `runs-r2/decision/info-A_lr2e-5_s42/decision.json` | Information-only decision for seed 42. | `e416540c467f7836cd8bb43d523aafc970d17829f6367562a554ba58dd60d1a8` | 4667 | 2026-12-15 04:32 |
+| R2-6 | `runs-r2/decision/info-B_lr2e-5_s44/decision.json` | Information-only decision for seed 44. | `245d3aefc3488787670c508c78e9dbdf147425c7d1e032ceb2e2441780353cf3` | 4673 | 2026-12-15 04:32 |
+| R2-7 | `runs-r2/decisions.json` | Base on validation and the checkpoint interval, recorded before training. | `3718bd95d8cc1cd7889dbca11a1e11ec4241ac0de389821d2fa4fb7939864758` | 1400 | 2026-12-14 19:43 |
+| R2-8 | `runs-r2/primary.json` | Validation-only choice of the primary candidate among the three seed runs. | `20dd16838dff770fce7f9412638021e60ccb4d3dd8c641a9a096c4e1f0ea613e` | 1552 | 2026-12-15 03:38 |
+| R2-9 | `runs-r2/e1/base.jsonl`, `B_lr2e-5_s43.jsonl`, `A_lr2e-5_s42.jsonl`, `B_lr2e-5_s44.jsonl` | E1 outputs, 225 samples per model. Contains model outputs. | `c171a7e5…0450`, `3396ef80…e499`, `6dfcbe0a…f391`, `f9f8638d…c260` (full hashes in R2-1, "RESULTS") | 177269, 83433, 76491, 57669 | 2026-12-15 04:00–04:32 |
