@@ -14,3 +14,7 @@ searxng/.env
 kiwix/zim/*.zim
 kiwix/zim/*.sha256
 __pycache__/
+
+# Local AI assistant instructions (not published)
+CLAUDE.md
+AGENTS.md
